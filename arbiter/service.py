@@ -1,0 +1,418 @@
+"""The multi-tenant service: tenants, stores, connectors, config versions, proposals, onboarding,
+jobs with retries and a hash-chained audit trail. Every call names a tenant; every user has a role
+per tenant; nothing crosses tenants except the platform operator's support access, which can't
+approve anything. Integrations are adapters with mocks (platform/adapters.py), so the demo runs offline."""
+import datetime as dt
+
+from . import learn, pipeline, resolve, score
+from .data import PERMISSIONS, TENANTS, USERS
+from .platform.adapters import Mock, pick
+from .platform.audit import Audit
+from .platform.auth import Forbidden
+from .platform.jobs import Jobs, Permanent
+from .platform.store import Store
+
+CONNECTORS = {
+    "shopify": {"label": "Shopify", "signals": ["Orders", "Discount codes", "Customers"], "env": ["SHOPIFY_ADMIN_TOKEN"], "required": True},
+    "pixel": {"label": "Arbiter first-party cookie + server events", "signals": ["Click IDs", "UTMs", "Sessions"], "env": ["ARBITER_INGEST_KEY"], "required": True},
+    "meta": {"label": "Meta Ads + Conversions API", "signals": ["Claims", "Spend", "Impressions", "CAPI"], "env": ["META_ACCESS_TOKEN", "META_PIXEL_ID"]},
+    "google_ads": {"label": "Google Ads + enhanced conversions", "signals": ["Claims", "Spend", "Brand campaign"], "env": ["GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_REFRESH_TOKEN"]},
+    "reddit_ads": {"label": "Reddit Ads + CAPI", "signals": ["Claims", "Spend", "Impressions"], "env": ["REDDIT_ADS_TOKEN"]},
+    "klaviyo": {"label": "Klaviyo", "signals": ["Email clicks", "Profile links", "Claims"], "env": ["KLAVIYO_PRIVATE_KEY"]},
+    "impact": {"label": "Impact (affiliates)", "signals": ["Link clicks", "Partner codes", "Claims"], "env": ["IMPACT_SID", "IMPACT_TOKEN"]},
+    "survey": {"label": "Fairing post-purchase survey", "signals": ["Survey answers"], "env": ["FAIRING_API_KEY"]},
+}
+ONBOARDING = [
+    {"id": "store", "title": "Name the store", "needs": "name, domain, currency"},
+    {"id": "shopify", "title": "Connect Shopify", "needs": "a .myshopify.com shop with read_orders and read_discounts"},
+    {"id": "pixel", "title": "Install the first-party cookie", "needs": "a heartbeat from the store's domain"},
+    {"id": "ad_platforms", "title": "Connect ad platforms", "needs": "at least one; Meta needs a CAPI test event with match quality 6+"},
+    {"id": "klaviyo", "title": "Connect Klaviyo", "needs": "optional"},
+    {"id": "survey", "title": "Turn on the post-purchase survey", "needs": "Fairing or KnoCommerce, with Arbiter's question set"},
+    {"id": "codes", "title": "Map partner codes", "needs": "every code with one owner and a channel"},
+    {"id": "backfill", "title": "Backfill 90 days", "needs": "a job per connector, retried until done"},
+    {"id": "first_report", "title": "First resolution and report", "needs": "backfill finished"},
+]
+EPOCH = dt.datetime(2026, 12, 1, 2, 0)
+
+
+class TenantRoles:
+    """A role per tenant. '*' is the platform operator's support access."""
+
+    def __init__(self, users, permissions):
+        self.users, self.permissions = users, permissions
+
+    def role(self, uid, tid):
+        u = self.users.get(uid)
+        if not u:
+            raise Forbidden("unknown user")
+        return u["memberships"].get(tid) or u["memberships"].get("*")
+
+    def require(self, uid, tid, action, audit=None):
+        try:
+            return self._require(uid, tid, action)
+        except Forbidden as e:
+            if audit:
+                audit.record(uid, "access.denied", tid, {"action": action, "why": str(e)}, role=self.role(uid, tid) if uid in self.users else None)
+            raise
+
+    def _require(self, uid, tid, action):
+        r = self.role(uid, tid)
+        if r is None:
+            raise Forbidden(f"{self.users[uid]['name']} has no access to {tid}")
+        if r not in self.permissions.get(action, []):
+            raise Forbidden(f"{self.users[uid]['name']} ({r}) can't {action}; allowed: {', '.join(self.permissions[action])}")
+        return r
+
+
+class Service:
+    def __init__(self, store=None, clock=None):
+        self.t0 = 0.0
+        self.clock = clock or (lambda: self.t0)
+        self.s = store or Store(clock=self.clock)
+        self.audit = Audit(self.s)
+        self.jobs = Jobs(self.s, self.audit, base_delay=600)
+        self.roles = TenantRoles(USERS, PERMISSIONS)
+        self.data = pipeline.all_tenants()
+        self.adapters = {}
+        for tn in TENANTS:
+            if not self.s.get("tenants", tn["id"]):
+                self.s.put("tenants", tn["id"], {"id": tn["id"], "name": tn["name"], "plan": tn["plan"], "since": tn["since"]}, "active")
+                self.s.put("configs", tn["id"] + ":1", dict(resolve.DEFAULT_CONFIG, tenant=tn["id"], by="system", why="defaults"), "active")
+                self.s.set_setting("config:" + tn["id"], 1)
+                for st in tn["stores"]:
+                    self.s.put("stores", st["id"], dict(st, tenant=tn["id"]), "live")
+                    for c in CONNECTORS:
+                        self.s.put("connectors", st["id"] + ":" + c, {"store": st["id"], "tenant": tn["id"], "kind": c, "last_sync": None}, "connected")
+        for st in self.s.list("stores"):
+            for c in CONNECTORS:
+                self.adapter(st["id"], c)
+        self._handlers()
+
+    # ---------------------------------------------------------------- basics
+    def now(self):
+        return (EPOCH + dt.timedelta(seconds=self.clock())).strftime("%Y-%m-%d %H:%M")
+
+    def adapter(self, sid, kind):
+        key = sid + ":" + kind
+        if key not in self.adapters:
+            self.adapters[key] = pick(CONNECTORS[kind]["label"], CONNECTORS[kind]["env"],
+                                      Mock(key, {"pull": lambda **kw: {"rows": 120, "since": kw.get("since")},
+                                                 "heartbeat": lambda **kw: {"events": 37, "domain": kw.get("domain")},
+                                                 "test_event": lambda **kw: {"received": True, "match_quality": 7.4}}))
+        return self.adapters[key]
+
+    def store_of(self, tid, sid):
+        st = self.s.get("stores", sid)
+        if not st or st["tenant"] != tid:
+            raise KeyError(sid)                          # another tenant's store looks like no store at all
+        return st
+
+    def config(self, tid, version=None):
+        v = version or self.s.setting("config:" + tid)
+        c = self.s.get("configs", f"{tid}:{v}")
+        return {k: c[k] for k in resolve.DEFAULT_CONFIG}
+
+    def orders(self, tid):
+        return self.data[tid]["orders"]
+
+    def tenants_for(self, uid):
+        u = USERS[uid]
+        return [t for t in self.s.list("tenants") if t["id"] in u["memberships"] or "*" in u["memberships"]]
+
+    # ---------------------------------------------------------------- reads
+    def channels(self, uid, tid):
+        self.roles.require(uid, tid, "read", self.audit)
+        from .reconcile import reconcile
+        cfg = self.config(tid)
+        res = resolve.run(self.orders(tid), cfg)
+        return {"config": cfg["version"], "totals": score.totals(res), "reconcile": reconcile(self.data[tid], res)}
+
+    def trail(self, uid, tid, oid):
+        self.roles.require(uid, tid, "read", self.audit)
+        o = next(o for o in self.orders(tid) if o["id"] == oid)
+        r = resolve.resolve(o, self.config(tid))
+        return {"order": {k: v for k, v in o.items() if k not in ("truth", "g")}, "result": r, "graph": o["g"]}
+
+    # ---------------------------------------------------------------- learning
+    def learn(self, uid, tid):
+        self.roles.require(uid, tid, "learn.run", self.audit)
+        return self.jobs.enqueue("learn", {"tenant": tid, "by": uid}, key=f"learn:{tid}:{self.s.setting('config:' + tid)}")
+
+    def proposals(self, uid, tid):
+        self.roles.require(uid, tid, "read", self.audit)
+        out = []
+        for p in self.s.list("proposals"):
+            if p["tenant"] == tid:
+                if p["_status"] == "pending":
+                    p["check"] = learn.evaluate(self.data[tid], self.config(tid), p)
+                out.append(p)
+        return out
+
+    def decide(self, uid, tid, pid, approve, note=""):
+        role = self.roles.require(uid, tid, "proposal.approve" if approve else "proposal.reject", self.audit)
+        p = self.s.get("proposals", f"{tid}:{pid}")
+        if not p or p["_status"] != "pending":
+            raise ValueError("proposal is not pending")
+        cfg = self.config(tid)
+        if not approve:
+            if not note.strip():
+                raise ValueError("say why you reject it; the learner reads rejections")
+            self.s.put("proposals", f"{tid}:{pid}", dict(_clean(p), decided_by=uid, note=note, at=self.now()), "rejected")
+            self.audit.record(uid, "proposal.reject", f"{tid}:{pid}", {"note": note}, role=role)
+            return {"status": "rejected"}
+        check = learn.evaluate(self.data[tid], cfg, p)
+        if not check["ok"]:
+            self.audit.record(uid, "proposal.blocked", f"{tid}:{pid}", {"reasons": check["reasons"]}, role=role)
+            raise ValueError("code blocked this change: " + "; ".join(check["reasons"]))
+        new = learn.apply(cfg, p["change"])
+        self.s.put("configs", f"{tid}:{new['version']}", dict(new, tenant=tid, by=uid, why=p["title"], proposal=pid), "active")
+        self.s.set_setting("config:" + tid, new["version"])
+        self.s.put("proposals", f"{tid}:{pid}", dict(_clean(p), decided_by=uid, at=self.now(), version=new["version"],
+                                                    backtest={"before": check["before"]["agreement"], "after": check["after"]["agreement"]}), "approved")
+        self.audit.record(uid, "proposal.approve", f"{tid}:{pid}", {"version": new["version"], "change": p["change"]}, role=role)
+        self.jobs.enqueue("resolve", {"tenant": tid, "version": new["version"]}, key=f"resolve:{tid}:{new['version']}")
+        return {"status": "approved", "version": new["version"]}
+
+    def revert(self, uid, tid, to_version):
+        role = self.roles.require(uid, tid, "config.revert", self.audit)
+        old = self.config(tid, to_version)
+        cur = self.s.setting("config:" + tid)
+        new = dict(old, version=cur + 1)
+        self.s.put("configs", f"{tid}:{cur + 1}", dict(new, tenant=tid, by=uid, why=f"revert to v{to_version}"), "active")
+        self.s.set_setting("config:" + tid, cur + 1)
+        self.audit.record(uid, "config.revert", tid, {"to": to_version, "version": cur + 1}, role=role)
+        return {"version": cur + 1}
+
+    # ---------------------------------------------------------------- onboarding
+    def onboard(self, uid, tid, sid, step, body):
+        role = self.roles.require(uid, tid, "store.onboard", self.audit)
+        ob = self.s.get("onboarding", sid) or {"store": sid, "tenant": tid, "done": [], "log": []}
+        if ob["tenant"] != tid:
+            raise KeyError(sid)
+        order = [s["id"] for s in ONBOARDING]
+        nxt = next((s for s in order if s not in ob["done"]), None)
+        if step != nxt:
+            raise ValueError(f"next step is {nxt}, not {step}")
+        note = getattr(self, "_ob_" + step)(tid, sid, body, ob)
+        ob["done"].append(step)
+        ob["log"].append({"step": step, "at": self.now(), "by": uid, "note": note})
+        self.s.put("onboarding", sid, {k: v for k, v in ob.items() if not k.startswith("_")}, "live" if step == order[-1] else "in progress")
+        self.audit.record(uid, "onboard." + step, f"store:{sid}", {"note": note}, role=role)
+        return {"done": ob["done"], "next": next((s for s in order if s not in ob["done"]), None), "note": note}
+
+    def _ob_store(self, tid, sid, b, ob):
+        if self.s.get("stores", sid):
+            raise ValueError("store id taken")
+        if not b.get("name") or "." not in b.get("domain", "") or b.get("currency") not in ("USD", "EUR", "GBP", "CAD", "AUD"):
+            raise ValueError("name, a domain and a supported currency are required")
+        self.s.put("stores", sid, {"id": sid, "tenant": tid, "name": b["name"], "domain": b["domain"], "currency": b["currency"], "orders": 0}, "onboarding")
+        return f"{b['name']} ({b['domain']})"
+
+    def _ob_shopify(self, tid, sid, b, ob):
+        if not b.get("shop", "").endswith(".myshopify.com"):
+            raise ValueError("shop must be a .myshopify.com domain")
+        missing = {"read_orders", "read_discounts"} - set(b.get("scopes", []))
+        if missing:
+            raise ValueError("missing scopes: " + ", ".join(sorted(missing)))
+        self._connect(tid, sid, "shopify")
+        return "connected " + b["shop"]
+
+    def _ob_pixel(self, tid, sid, b, ob):
+        hb = self.adapter(sid, "pixel").call("heartbeat", domain=self.s.get("stores", sid)["domain"])
+        if not hb.get("events"):
+            raise ValueError("no events from the store yet: is the snippet in theme.liquid?")
+        self._connect(tid, sid, "pixel")
+        return f"{hb['events']} events seen; cookie is set server-side (1st party, 400 days)"
+
+    def _ob_ad_platforms(self, tid, sid, b, ob):
+        chosen = [c for c in b.get("platforms", []) if c in ("meta", "google_ads", "reddit_ads")]
+        if not chosen:
+            raise ValueError("connect at least one ad platform")
+        if "meta" in chosen:
+            ev = self.adapter(sid, "meta").call("test_event")
+            if ev["match_quality"] < 6:
+                raise ValueError(f"Meta CAPI match quality {ev['match_quality']} is below 6: send hashed email and fbp")
+        for c in chosen:
+            self._connect(tid, sid, c)
+        return "connected " + ", ".join(chosen)
+
+    def _ob_klaviyo(self, tid, sid, b, ob):
+        if b.get("skip"):
+            return "skipped"
+        self._connect(tid, sid, "klaviyo")
+        return "connected"
+
+    def _ob_survey(self, tid, sid, b, ob):
+        if b.get("provider") not in ("fairing", "knocommerce"):
+            raise ValueError("choose Fairing or KnoCommerce")
+        self._connect(tid, sid, "survey")
+        return b["provider"] + " with Arbiter's question set"
+
+    def _ob_codes(self, tid, sid, b, ob):
+        codes = b.get("codes", [])
+        seen = set()
+        for c in codes:
+            if not c.get("code") or not c.get("owner") or c.get("channel") not in ("affiliate", "creator"):
+                raise ValueError("every code needs an owner and a channel (affiliate or creator)")
+            if c["code"].upper() in seen:
+                raise ValueError("code listed twice: " + c["code"])
+            seen.add(c["code"].upper())
+        return f"{len(codes)} partner codes mapped"
+
+    def _ob_backfill(self, tid, sid, b, ob):
+        n = 0
+        for c in self.s.list("connectors"):
+            if c["store"] == sid:
+                self.jobs.enqueue("sync", {"tenant": tid, "store": sid, "kind": c["kind"], "days": 90}, key=f"backfill:{sid}:{c['kind']}")
+                n += 1
+        return f"{n} backfill jobs queued"
+
+    def _ob_first_report(self, tid, sid, b, ob):
+        open_jobs = [j for j in self.jobs.list() if j["payload"].get("store") == sid and j["status"] not in ("done", "dropped")]
+        if open_jobs:
+            raise ValueError(f"{len(open_jobs)} backfill jobs still running")
+        st = self.s.get("stores", sid)
+        self.s.put("stores", sid, st, "live")
+        self.jobs.enqueue("resolve", {"tenant": tid, "store": sid}, key=f"resolve:{sid}:first")
+        return "store is live; first resolution queued"
+
+    def _connect(self, tid, sid, kind):
+        self.adapter(sid, kind)
+        self.s.put("connectors", sid + ":" + kind, {"store": sid, "tenant": tid, "kind": kind, "last_sync": None}, "connected")
+
+    # ---------------------------------------------------------------- jobs
+    def nightly(self):
+        day = self.now()[:10]
+        for c in self.s.list("connectors"):
+            if c["_status"] == "connected" and self.s.get("stores", c["store"])["_status"] == "live":
+                self.jobs.enqueue("sync", {"tenant": c["tenant"], "store": c["store"], "kind": c["kind"], "days": 1}, key=f"sync:{c['store']}:{c['kind']}:{day}")
+        for t in self.s.list("tenants"):
+            self.jobs.enqueue("learn", {"tenant": t["id"], "by": "system"}, key=f"learn:{t['id']}:{self.s.setting('config:' + t['id'])}")
+
+    def _handlers(self):
+        @self.jobs.handler("sync")
+        def sync(p, job):
+            r = self.adapter(p["store"], p["kind"]).call("pull", since=p["days"])
+            key = p["store"] + ":" + p["kind"]
+            c = self.s.get("connectors", key)
+            self.s.put("connectors", key, dict(_clean(c), last_sync=self.now(), rows=r.get("rows")), "connected")
+            return r
+
+        @self.jobs.handler("learn")
+        def learn_job(p, job):
+            tid = p["tenant"]
+            have = {x["id"] for x in self.s.list("proposals") if x["tenant"] == tid}
+            made = 0
+            for prop in learn.learner(self.data[tid], self.config(tid)):
+                if prop["id"] not in have:
+                    self.s.put("proposals", f"{tid}:{prop['id']}", dict(prop, tenant=tid, at=self.now()), "pending")
+                    made += 1
+            return {"proposals": made}
+
+        @self.jobs.handler("resolve")
+        def resolve_job(p, job):
+            res = resolve.run(self.orders(p["tenant"]), self.config(p["tenant"]))
+            return {"orders": len(res), "version": self.s.setting("config:" + p["tenant"])}
+
+    def run_jobs(self):
+        return self.jobs.run_due()
+
+    def retry(self, uid, tid, job_id):
+        role = self.roles.require(uid, tid, "job.retry", self.audit)
+        j = self.jobs.get(job_id)
+        if not j or j["payload"].get("tenant") != tid:
+            raise KeyError(job_id)
+        self.jobs.retry(job_id, uid)
+        return {"retried": job_id, "role": role}
+
+
+def _clean(d):
+    return {k: v for k, v in d.items() if not k.startswith("_") and k != "check"}
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def demo_run():
+    """A week of the service on a fake clock: nightly syncs with a Reddit timeout and an expired
+    Klaviyo key, learning, approvals and a blocked change, a viewer who can't approve, a tenant who
+    can't see another tenant, and a new store onboarded end to end."""
+    c = Clock()
+    svc = Service(clock=c)
+    log = []
+
+    def step(who, what, fn, *a):
+        try:
+            r = fn(*a)
+            log.append({"at": svc.now(), "who": who, "what": what, "ok": True, "result": r})
+        except (Forbidden, ValueError, KeyError) as e:
+            log.append({"at": svc.now(), "who": who, "what": what, "ok": False, "error": str(e)})
+
+    svc.adapter("ks-us", "reddit_ads").fail_next(1, TimeoutError("Reddit Ads API timed out"))
+    svc.adapter("lp-us", "klaviyo").fail_next(4, ConnectionError("401 Unauthorized: private key revoked"))
+    svc.adapter("fh-uk", "impact").fail_next(4, ConnectionError("403 Forbidden: API user lacks the Actions report"))
+    svc.nightly()
+    svc.run_jobs()
+    c.t += 600
+    svc.run_jobs()
+    for _ in range(4):
+        c.t += 3600
+        svc.run_jobs()
+    c.t += 6 * 3600
+    step("lee", "approve brand-nav at Fernhollow (viewer)", svc.decide, "lee", "fernhollow", "brand-nav", True)
+    step("dana", "approve claude-claims at Fernhollow", svc.decide, "dana", "fernhollow", "claude-claims", True)
+    step("dana", "reject claude-claims at Fernhollow", svc.decide, "dana", "fernhollow", "claude-claims", False,
+         "Platform claims are what we reconcile against; they can't be the evidence.")
+    step("ops", "approve claude-identity at Fernhollow (operator)", svc.decide, "ops", "fernhollow", "claude-identity", True)
+    step("ines", "read Fernhollow's channels (other tenant)", svc.channels, "ines", "fernhollow")
+    step("ines", "approve brand-nav at Kestrel", svc.decide, "ines", "kestrel", "brand-nav", True)
+    c.t += 3600
+    step("ops", "retry the Klaviyo sync at Lumen after the key was replaced", lambda: [svc.retry("ops", "lumen", j["id"]) for j in svc.jobs.list("dead") if j["payload"]["tenant"] == "lumen"])
+    svc.adapter("lp-us", "klaviyo")._fail.clear()
+    svc.run_jobs()
+    c.t += 3600
+    sid = "ks-eu"
+    for st, body in (("store", {"name": "Kestrel Outdoor EU", "domain": "kestreloutdoor.eu", "currency": "EUR"}),
+                     ("shopify", {"shop": "kestrel-eu.myshopify.com", "scopes": ["read_orders"]}),
+                     ("shopify", {"shop": "kestrel-eu.myshopify.com", "scopes": ["read_orders", "read_discounts", "read_customers"]}),
+                     ("pixel", {}), ("ad_platforms", {"platforms": ["meta", "google_ads"]}), ("klaviyo", {}),
+                     ("survey", {"provider": "fairing"}),
+                     ("codes", {"codes": [{"code": "TRAILJO", "owner": "Trail Jo", "channel": "creator"}, {"code": "GEARLAB", "owner": "GearLab Tested", "channel": "affiliate"}]}),
+                     ("backfill", {}), ("first_report", {})):
+        step("ines", "onboard " + st, svc.onboard, "ines", "kestrel", sid, st, body)
+        if st == "backfill":
+            svc.run_jobs()
+    svc.run_jobs()
+    svc.log = log
+    return svc
+
+
+def payload(svc=None):
+    """What the demo page shows on its admin views, from a real run of the service."""
+    svc = svc or demo_run()
+    tenants = {}
+    for t in svc.s.list("tenants"):
+        tid = t["id"]
+        tenants[tid] = {
+            "stores": [dict(_clean(s), status=s["_status"]) for s in svc.s.list("stores") if s["tenant"] == tid],
+            "connectors": [dict(_clean(c), status=c["_status"], **{k: CONNECTORS[c["kind"]][k] for k in ("label", "signals", "env")})
+                           for c in svc.s.list("connectors") if c["tenant"] == tid],
+            "configs": [dict(_clean(c), status=c["_status"]) for c in svc.s.list("configs") if c["tenant"] == tid],
+            "proposals": [dict(_clean(p), status=p["_status"]) for p in svc.s.list("proposals") if p["tenant"] == tid],
+            "members": [{"id": u, "name": v["name"], "title": v["title"], "role": v["memberships"].get(tid) or v["memberships"].get("*")}
+                        for u, v in USERS.items() if tid in v["memberships"] or "*" in v["memberships"]],
+            "onboarding": [dict(_clean(o), status=o["_status"]) for o in svc.s.list("onboarding") if o["tenant"] == tid],
+        }
+    jobs = [{"id": j["id"], "kind": j["kind"], "tenant": j["payload"].get("tenant"), "store": j["payload"].get("store"), "what": j["payload"].get("kind"),
+             "status": j["status"], "attempts": j["attempts"], "error": j["last_error"]} for j in svc.jobs.list(limit=400)]
+    audit = [{"seq": a["seq"], "at": (EPOCH + dt.timedelta(seconds=a["at"])).strftime("%Y-%m-%d %H:%M"), "actor": a["actor"], "role": a["role"],
+              "action": a["action"], "target": a["target"], "detail": a["detail"], "hash": a["hash"][:12]} for a in svc.audit.entries(limit=200)]
+    return {"tenants": tenants, "jobs": jobs, "audit": audit, "chain": svc.audit.verify(), "log": svc.log,
+            "permissions": PERMISSIONS, "onboarding_steps": ONBOARDING, "connector_kinds": CONNECTORS}
+

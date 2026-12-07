@@ -1,0 +1,8 @@
+services:
+  arbiter:
+    build: .
+    ports: ["8015:8000"]
+    env_file: [.env]
+    environment:
+      ARBITER_DB: /app/var/arbiter.db
+    volumes: ["./var:/app/var"]

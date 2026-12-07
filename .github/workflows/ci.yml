@@ -1,0 +1,36 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: "3.9"
+          - os: ubuntu-latest
+            python: "3.12"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: pip install -r requirements.txt -r requirements-service.txt
+      - name: Tests (resolver, identity graph, learning guard, reconciliation, roles, tenants, jobs, API, browser engine = Python)
+        run: python -m pytest -q
+      - name: Accuracy demo (fails if Arbiter doesn't beat last click for every tenant)
+        run: python -m arbiter demo
+      - name: Service demo
+        run: python -m arbiter service
+      - name: Live demo page is up to date
+        run: |
+          cp site/index.html /tmp/site.html
+          python -m arbiter site
+          diff -q /tmp/site.html site/index.html

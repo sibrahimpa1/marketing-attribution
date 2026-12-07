@@ -1,0 +1,29 @@
+{
+  "_about": "Claude's recorded readings of free-text survey answers (prompt in learn.READ_PROMPT). Replayed offline; ARBITER_LIVE=1 asks again.",
+  "readings": {
+    "saw an ad in my reels": {"channel": "meta", "confidence": 0.9},
+    "an instagram story ad i think": {"channel": "meta", "confidence": 0.8},
+    "heard it on the Dog Hours podcast": {"channel": "creator", "confidence": 0.95},
+    "Maya's TikTok review": {"channel": "creator", "confidence": 0.9},
+    "a youtuber I follow": {"channel": "creator", "confidence": 0.85},
+    "my sister uses it": {"channel": "wom", "confidence": 0.95},
+    "coworker recommended": {"channel": "wom", "confidence": 0.95},
+    "my vet mentioned it": {"channel": "wom", "confidence": 0.85},
+    "searched for clean ingredients": {"channel": "organic", "confidence": 0.6},
+    "found you on pinterest": {"channel": "organic", "confidence": 0.7},
+    "a top 10 list article": {"channel": "affiliate", "confidence": 0.75},
+    "a thread on r/onebag": {"channel": "reddit", "confidence": 0.5},
+    "searched best trail shoes": {"channel": "organic", "confidence": 0.5},
+    "your newsletter": {"channel": "email", "confidence": 0.9}
+  },
+  "proposals": [
+    {"id": "claude-claims", "drafted_by": "claude", "kind": "claims",
+     "title": "Use Meta's own claim as evidence when no code or survey answer exists",
+     "change": [{"op": "set", "path": "claims_as_evidence", "value": ["meta"]}],
+     "rationale": "Meta matches cross-device through logged-in users, which our first-party graph cannot see. Where Meta claims an order and we have no code or survey answer, its claim may be the best evidence we have."},
+    {"id": "claude-identity", "drafted_by": "claude", "kind": "identity",
+     "title": "Merge identities at 0.5 to use the IP + user agent links",
+     "change": [{"op": "set", "path": "identity_threshold", "value": 0.5}],
+     "rationale": "Many buyers click an ad on their phone and buy on a laptop. The probabilistic links would recover some of those clicks; most of them join the same household."}
+  ]
+}

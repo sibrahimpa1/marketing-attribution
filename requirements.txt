@@ -1,0 +1,3 @@
+# Core, offline demo and live page build use the standard library only.
+pytest>=7
+# Live free-text reading and proposals: anthropic>=1,<2
