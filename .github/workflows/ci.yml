@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
@@ -14,8 +16,11 @@ jobs:
           - os: ubuntu-latest
             python: "3.12"
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -23,7 +28,7 @@ jobs:
         with:
           node-version: "20"
       - run: pip install -r requirements.txt -r requirements-service.txt
-      - name: Tests (resolver, identity graph, learning guard, reconciliation, roles, tenants, jobs, API, browser engine = Python)
+      - name: Tests 
         run: python -m pytest -q
       - name: Accuracy demo (fails if Arbiter doesn't beat last click for every tenant)
         run: python -m arbiter demo

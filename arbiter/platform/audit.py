@@ -16,7 +16,7 @@ class Audit:
         self.s = store
 
     def record(self, actor, action, target=None, detail=None, role=None):
-        with self.s.lock:
+        with self.s.tx():
             last = self.s.x("SELECT hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
             prev = last[0] if last else GENESIS
             at = self.s.clock()
@@ -26,10 +26,22 @@ class Audit:
                      (at, actor, role, action, target, d, prev, h))
             return h
 
-    def entries(self, target=None, limit=200):
+    def entries(self, target=None, limit=200, under=None, jobs_of=None):
+        """under: targets equal to one of these, or below one of them ("lumen" covers "lumen:brand-nav",
+        never "lumen-eu"). jobs_of adds the jobs of one tenant. The filter runs before the limit, so a busy tenant can't push out a quiet one."""
         q, a = "SELECT * FROM audit", []
         if target:
             q, a = q + " WHERE target=?", [target]
+        elif under is not None:
+            under = list(under)
+            if not under:
+                return []
+            q += " WHERE " + " OR ".join(["target=? OR substr(target,1,?)=?"] * len(under))
+            for u in under:
+                a += [u, len(u) + 1, u + ":"]
+            if jobs_of:
+                q += " OR target IN (SELECT 'job:' || id FROM jobs WHERE json_extract(payload,'$.tenant')=?)"
+                a.append(jobs_of)
         rows = self.s.x(q + " ORDER BY seq DESC LIMIT ?", a + [limit]).fetchall()
         return [dict(r, detail=json.loads(r["detail"])) for r in rows]
 

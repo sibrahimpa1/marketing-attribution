@@ -32,7 +32,7 @@ On the planted ground truth, share of orders credited to the right channel:
 |---|---|
 | 1 Proof | The Shopify order itself; a discount code unique to one partner; deterministic identity links (order email, checkout, logged-in session, Klaviyo `_kx`) |
 | 2 Strong | Click IDs (`gclid`, `fbclid`, `rdt_cid`); server-side events (Meta CAPI, Google enhanced conversions, Reddit CAPI); affiliate links; Klaviyo email clicks |
-| 3 Directional | UTMs and first-party cookies; the post-purchase "how did you hear about us?" survey and its free-text answers (read by Claude); view-throughs; probabilistic identity links (IP + user agent) |
+| 3 Directional | UTMs and first-party cookies; the post-purchase "how did you hear about us?" survey and its free-text answers; view-throughs; probabilistic identity links (IP + user agent) |
 | 4 Aggregate check | Geo holdouts and lift tests; MMM as a top-down check; branded search lift; the direct and organic baseline |
 | 5 Claim | What each ad platform, Klaviyo, Impact and the creator tool report. Shown and reconciled, never used as evidence for its own credit |
 | 6 Theoretical | Clean rooms, creator post timing, LLM mentions, SKAdNetwork: listed and labelled as not used |
@@ -43,11 +43,11 @@ Each order goes through the same rules in the same order, and the first one with
 
 The rules read a versioned config per tenant: leaked codes, whether a branded search click counts as a cause, whether flow emails defer to an earlier click, view-through weights, how the baseline is split, the identity link threshold. Changing it is the only thing learning can do.
 
-## Learning: the model proposes, code decides
+## Learning: proposals, backtested
 
-1. The learner (rules, plus Claude for free text and two recorded Claude proposals) reads the tenant's data and proposes config changes: "SAVE15 appears on a coupon site, treat it as leaked", "branded search clicks are navigation", new view weights.
+1. The learner reads the tenant's data and proposes config changes: "SAVE15 appears on a coupon site, treat it as leaked", "branded search clicks are navigation", new view weights.
 2. Code backtests each proposal on a **masked survey holdout** (35% of survey answers, hidden from the learner) and on the tenant's **geo holdouts and lift tests**. It blocks a change that loses more than 0.5 points on either, gains nothing, moves a channel past what its incrementality test allows, uses a platform's own claim as evidence, or relies on identity links that join the same person less than 95% of the time.
-3. A person with the right role approves or rejects (a rejection needs a reason). Each approval is a new config version; any version can be restored. Both Claude proposals are blocked in the demo, each for a different reason.
+3. A person with the right role approves or rejects (a rejection needs a reason). Each approval is a new config version; any version can be restored. Two hand-written sample proposals are blocked in the demo, each for a different reason.
 
 ## Run it
 
@@ -58,7 +58,7 @@ python -m arbiter site      # rebuild the live demo page
 pip install -r requirements.txt && python -m pytest -q
 ```
 
-Python 3.9+ with the standard library. The tests also use Node.js, to check that the page's engine gives the same answers as Python. No API key is needed: Claude's readings of the free-text survey answers and its proposals are recorded in `arbiter/recorded.json`. With `ARBITER_LIVE=1` and `ANTHROPIC_API_KEY`, the same calls go to Claude, and every check stays the same.
+Python 3.9+ with the standard library. The tests also use Node.js, to check that the page's engine gives the same answers as Python. No API key is needed. The readings of free-text survey answers and two sample proposals in `arbiter/samples.json` are hand-written; no model produced them. With `ARBITER_LIVE=1` and `ANTHROPIC_API_KEY` the service asks Claude for proposals from tenant totals and treats the answer as untrusted input: malformed or out-of-bounds drafts are dropped, and the same backtest decides. That call is covered by tests with a fake model, not by a real run.
 
 ## How it works
 
@@ -79,7 +79,9 @@ Python 3.9+ with the standard library. The tests also use Node.js, to check that
 A FastAPI service with a SQLite store runs the platform for many tenants: per-tenant roles (owner, analyst, viewer, plus an operator for support), per-tenant connectors and config versions, background jobs with retries, idempotency keys and an error queue, a nine-step onboarding flow for a new store with a check at each step, and a hash-chained audit log that records refused actions too.
 
 ```bash
-cp .env.example .env && docker compose up   # the API on http://localhost:8015/docs
+cp .env.example .env                     # then set ARBITER_AUTH_SECRET (openssl rand -hex 32)
+docker compose up --build                # API on http://localhost:8015, plus a worker
+docker compose exec api python -m arbiter token dana   # a signed 12-hour token for a demo user
 ```
 
 The demo week: a Reddit sync times out and succeeds on retry; Lumen's Klaviyo key expires, the job dies after four tries and support retries it after the key is replaced; a viewer can't approve; Fernhollow's owner tries to approve the claims proposal and code refuses; Kestrel's owner can't see Fernhollow; a new Kestrel EU store is onboarded, with a Shopify step that fails on a missing scope first.
@@ -87,10 +89,10 @@ The demo week: a Reddit sync times out and succeeds on retry; Lumen's Klaviyo ke
 | Part | File | What it decides |
 |---|---|---|
 | Service | `arbiter/service.py` | Connectors, onboarding and its checks, nightly sync and learning jobs, approvals through the guard, config versions, retries, roles per tenant |
-| API | `arbiter/api.py` | The HTTP endpoints under `/api/t/{tenant}/…`, with `X-User` standing in for single sign-on |
+| API | `arbiter/api.py` | The HTTP endpoints under `/api/t/{tenant}/…`, behind signed, expiring tokens |
 | Platform | `arbiter/platform/` | The SQLite store, jobs, roles, the audit chain, adapters with mocks, structured logs |
 
-Every connector (Shopify, the first-party pixel, Meta, Google Ads, Reddit Ads, Klaviyo, Impact, the survey) is an adapter with a mock, so the demo and the tests run offline; live clients read their keys from the environment.
+Every connector (Shopify, the first-party pixel, Meta, Google Ads, Reddit Ads, Klaviyo, Impact, the survey) is an adapter with a mock. There are no live clients here: in live mode a sync fails instead of returning mock rows.
 
 ## Design choices
 

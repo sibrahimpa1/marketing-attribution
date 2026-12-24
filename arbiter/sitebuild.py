@@ -2,6 +2,8 @@
 top-down checks and the service's admin state come from the same Python the tests run;
 web/engine.js re-resolves every order when someone approves a change, and tests/test_parity.py
 keeps it identical to resolve.py and score.py."""
+import base64
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -26,7 +28,7 @@ def compact_order(o):
             d["partner"] = e["partner"]
         ev.append(d)
     g = {"n": [[n["id"], n["conf"]] for n in o["g"]["nodes"]], "e": [[e["a"], e["b"], KINDS.index(e["kind"]), e["conf"]] for e in o["g"]["edges"]]}
-    out = {k: o[k] for k in ("id", "store", "t", "value", "cur", "existing", "code", "code_ch", "code_owner", "survey", "cl", "truth", "ho")}
+    out = {k: o[k] for k in ("id", "store", "t", "value", "usd", "cur", "existing", "code", "code_ch", "code_owner", "survey", "cl", "truth", "ho")}
     out.update(ev=ev, g=g)
     return out
 
@@ -64,12 +66,19 @@ def payload():
             "service": {k: svc[k] for k in ("jobs", "audit", "chain", "log", "onboarding_steps", "connector_kinds")}}
 
 
+def csp(html):
+    """The page may run its own inline scripts, by hash, and nothing else. It can't call out anywhere."""
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))
+    return "default-src 'none'; script-src " + hashes + "; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+
+
 def build(out=ROOT / "site" / "index.html"):
     html = (WEB / "index.html").read_text()
     data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
     for key, val in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.ARBITER = " + data + ";"),
                      ("/*ENGINE*/", (WEB / "engine.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text())):
         html = html.replace(key, val)
+    html = html.replace("/*CSP*/", csp(html))
     assert not re.search(r"<script[^>]+src=|<link[^>]+href=\"http", html), "the demo page must be self-contained"
     Path(out).parent.mkdir(exist_ok=True)
     Path(out).write_text(html)

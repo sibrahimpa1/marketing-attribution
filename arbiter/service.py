@@ -2,7 +2,10 @@
 jobs with retries and a hash-chained audit trail. Every call names a tenant; every user has a role
 per tenant; nothing crosses tenants except the platform operator's support access, which can't
 approve anything. Integrations are adapters with mocks (platform/adapters.py), so the demo runs offline."""
+import copy
 import datetime as dt
+import os
+import re
 
 from . import learn, pipeline, resolve, score
 from .data import PERMISSIONS, TENANTS, USERS
@@ -10,7 +13,7 @@ from .platform.adapters import Mock, pick
 from .platform.audit import Audit
 from .platform.auth import Forbidden
 from .platform.jobs import Jobs, Permanent
-from .platform.store import Store
+from .platform.store import Conflict, Store
 
 CONNECTORS = {
     "shopify": {"label": "Shopify", "signals": ["Orders", "Discount codes", "Customers"], "env": ["SHOPIFY_ADMIN_TOKEN"], "required": True},
@@ -34,6 +37,26 @@ ONBOARDING = [
     {"id": "first_report", "title": "First resolution and report", "needs": "backfill finished"},
 ]
 EPOCH = dt.datetime(2026, 12, 1, 2, 0)
+STORE_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,39}")
+DOMAIN = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+
+
+class NotFound(KeyError):
+    """No such thing in this tenant. The API answers 404 and says nothing more."""
+
+
+def text(body, key, limit=120, required=True):
+    """A string field from a request body, trimmed and bounded."""
+    v = body.get(key)
+    v = v.strip() if isinstance(v, str) else ""
+    if len(v) > limit:
+        raise ValueError(f"{key} is longer than {limit} characters")
+    if required and not v:
+        raise ValueError(f"{key} is required")
+    return v
+
+
+TENANT_IDS = {t["id"] for t in TENANTS}
 
 
 class TenantRoles:
@@ -46,6 +69,8 @@ class TenantRoles:
         u = self.users.get(uid)
         if not u:
             raise Forbidden("unknown user")
+        if tid not in TENANT_IDS:
+            return None
         return u["memberships"].get(tid) or u["memberships"].get("*")
 
     def require(self, uid, tid, action, audit=None):
@@ -73,8 +98,17 @@ class Service:
         self.audit = Audit(self.s)
         self.jobs = Jobs(self.s, self.audit, base_delay=600)
         self.roles = TenantRoles(USERS, PERMISSIONS)
+        self.live = os.environ.get("ARBITER_LIVE") == "1"
         self.data = pipeline.all_tenants()
         self.adapters = {}
+        with self.s.tx():                                # the API and the worker may start at the same time
+            self._seed()
+        for st in self.s.list("stores"):
+            for c in CONNECTORS:
+                self.adapter(st["id"], c)
+        self._handlers()
+
+    def _seed(self):
         for tn in TENANTS:
             if not self.s.get("tenants", tn["id"]):
                 self.s.put("tenants", tn["id"], {"id": tn["id"], "name": tn["name"], "plan": tn["plan"], "since": tn["since"]}, "active")
@@ -84,10 +118,6 @@ class Service:
                     self.s.put("stores", st["id"], dict(st, tenant=tn["id"]), "live")
                     for c in CONNECTORS:
                         self.s.put("connectors", st["id"] + ":" + c, {"store": st["id"], "tenant": tn["id"], "kind": c, "last_sync": None}, "connected")
-        for st in self.s.list("stores"):
-            for c in CONNECTORS:
-                self.adapter(st["id"], c)
-        self._handlers()
 
     # ---------------------------------------------------------------- basics
     def now(self):
@@ -105,16 +135,37 @@ class Service:
     def store_of(self, tid, sid):
         st = self.s.get("stores", sid)
         if not st or st["tenant"] != tid:
-            raise KeyError(sid)                          # another tenant's store looks like no store at all
+            raise NotFound(sid)                          # another tenant's store looks like no store at all
         return st
 
     def config(self, tid, version=None):
-        v = version or self.s.setting("config:" + tid)
+        v = self.s.setting("config:" + tid) if version is None else version
         c = self.s.get("configs", f"{tid}:{v}")
-        return {k: c[k] for k in resolve.DEFAULT_CONFIG}
+        if c is None:
+            raise NotFound(f"config v{v}")
+        return {k: c.get(k, copy.deepcopy(d)) for k, d in resolve.DEFAULT_CONFIG.items()}   # older versions lack newer settings
+
+    def new_version(self, uid, tid, cfg, why, basis, **extra):
+        """Store cfg as the next version and make it live, only if `basis` is still the live version."""
+        with self.s.tx():
+            live = self.s.setting("config:" + tid)
+            if live != basis:
+                raise Conflict(f"the rules moved to v{live} while you were looking at v{basis}; reload and check again")
+            v = live + 1
+            new = dict(cfg, version=v)
+            self.s.put("configs", f"{tid}:{v}", dict(new, tenant=tid, by=uid, why=why, at=self.now(), **extra), "active")
+            self.s.set_setting("config:" + tid, v)
+            self.jobs.enqueue("resolve", {"tenant": tid, "version": v}, key=f"resolve:{tid}:{v}")
+            return new
 
     def orders(self, tid):
         return self.data[tid]["orders"]
+
+    def order(self, tid, oid):
+        o = next((o for o in self.orders(tid) if o["id"] == oid), None)
+        if o is None:
+            raise NotFound(oid)
+        return o
 
     def tenants_for(self, uid):
         u = USERS[uid]
@@ -126,11 +177,14 @@ class Service:
         from .reconcile import reconcile
         cfg = self.config(tid)
         res = resolve.run(self.orders(tid), cfg)
-        return {"config": cfg["version"], "totals": score.totals(res), "reconcile": reconcile(self.data[tid], res)}
+        rc = reconcile(self.data[tid], res)
+        for r in rc["rows"]:
+            del r["truth"]                               # the planted cause only exists to score the demo
+        return {"config": cfg["version"], "totals": score.totals(res), "reconcile": rc}
 
     def trail(self, uid, tid, oid):
         self.roles.require(uid, tid, "read", self.audit)
-        o = next(o for o in self.orders(tid) if o["id"] == oid)
+        o = self.order(tid, oid)
         r = resolve.resolve(o, self.config(tid))
         return {"order": {k: v for k, v in o.items() if k not in ("truth", "g")}, "result": r, "graph": o["g"]}
 
@@ -149,47 +203,56 @@ class Service:
                 out.append(p)
         return out
 
-    def decide(self, uid, tid, pid, approve, note=""):
+    def decide(self, uid, tid, pid, approve, note="", basis=None):
+        """basis: the config version the person was looking at. If someone else changed the rules since, nothing happens."""
         role = self.roles.require(uid, tid, "proposal.approve" if approve else "proposal.reject", self.audit)
         p = self.s.get("proposals", f"{tid}:{pid}")
-        if not p or p["_status"] != "pending":
+        if not p:
+            raise NotFound(pid)
+        if p["_status"] != "pending":
             raise ValueError("proposal is not pending")
         cfg = self.config(tid)
         if not approve:
-            if not note.strip():
-                raise ValueError("say why you reject it; the learner reads rejections")
-            self.s.put("proposals", f"{tid}:{pid}", dict(_clean(p), decided_by=uid, note=note, at=self.now()), "rejected")
-            self.audit.record(uid, "proposal.reject", f"{tid}:{pid}", {"note": note}, role=role)
+            if not isinstance(note, str) or not note.strip():
+                raise ValueError("say why you reject it")
+            with self.s.tx():
+                self.s.put("proposals", f"{tid}:{pid}", dict(_clean(p), decided_by=uid, note=note.strip()[:500], at=self.now()), "rejected", expect_version=p["_version"])
+                self.audit.record(uid, "proposal.reject", f"{tid}:{pid}", {"note": note.strip()[:500]}, role=role)
             return {"status": "rejected"}
         check = learn.evaluate(self.data[tid], cfg, p)
         if not check["ok"]:
             self.audit.record(uid, "proposal.blocked", f"{tid}:{pid}", {"reasons": check["reasons"]}, role=role)
             raise ValueError("code blocked this change: " + "; ".join(check["reasons"]))
-        new = learn.apply(cfg, p["change"])
-        self.s.put("configs", f"{tid}:{new['version']}", dict(new, tenant=tid, by=uid, why=p["title"], proposal=pid), "active")
-        self.s.set_setting("config:" + tid, new["version"])
-        self.s.put("proposals", f"{tid}:{pid}", dict(_clean(p), decided_by=uid, at=self.now(), version=new["version"],
-                                                    backtest={"before": check["before"]["agreement"], "after": check["after"]["agreement"]}), "approved")
-        self.audit.record(uid, "proposal.approve", f"{tid}:{pid}", {"version": new["version"], "change": p["change"]}, role=role)
-        self.jobs.enqueue("resolve", {"tenant": tid, "version": new["version"]}, key=f"resolve:{tid}:{new['version']}")
+        with self.s.tx():                                # config, proposal, audit and job: all of them or none
+            new = self.new_version(uid, tid, learn.apply(cfg, p["change"]), p["title"], cfg["version"] if basis is None else basis, proposal=pid)
+            self.s.put("proposals", f"{tid}:{pid}", dict(_clean(p), decided_by=uid, at=self.now(), version=new["version"],
+                                                        backtest={"before": check["before"]["agreement"], "after": check["after"]["agreement"]}),
+                       "approved", expect_version=p["_version"])
+            self.audit.record(uid, "proposal.approve", f"{tid}:{pid}", {"version": new["version"], "change": p["change"]}, role=role)
         return {"status": "approved", "version": new["version"]}
 
     def revert(self, uid, tid, to_version):
         role = self.roles.require(uid, tid, "config.revert", self.audit)
-        old = self.config(tid, to_version)
-        cur = self.s.setting("config:" + tid)
-        new = dict(old, version=cur + 1)
-        self.s.put("configs", f"{tid}:{cur + 1}", dict(new, tenant=tid, by=uid, why=f"revert to v{to_version}"), "active")
-        self.s.set_setting("config:" + tid, cur + 1)
-        self.audit.record(uid, "config.revert", tid, {"to": to_version, "version": cur + 1}, role=role)
-        return {"version": cur + 1}
+        with self.s.tx():
+            old = self.config(tid, to_version)
+            new = self.new_version(uid, tid, old, f"revert to v{to_version}", self.s.setting("config:" + tid))
+            self.audit.record(uid, "config.revert", tid, {"to": to_version, "version": new["version"]}, role=role)
+        return {"version": new["version"]}
 
     # ---------------------------------------------------------------- onboarding
     def onboard(self, uid, tid, sid, step, body):
         role = self.roles.require(uid, tid, "store.onboard", self.audit)
+        if not STORE_ID.fullmatch(sid):
+            raise ValueError("a store id has 2 to 40 lower-case letters, digits or dashes")
+        if not isinstance(body, dict):
+            raise ValueError("send a JSON object")
+        with self.s.tx():                                # two people on the same step: one runs it, the other is told the next step
+            return self._onboard(uid, role, tid, sid, step, body)
+
+    def _onboard(self, uid, role, tid, sid, step, body):
         ob = self.s.get("onboarding", sid) or {"store": sid, "tenant": tid, "done": [], "log": []}
         if ob["tenant"] != tid:
-            raise KeyError(sid)
+            raise NotFound(sid)
         order = [s["id"] for s in ONBOARDING]
         nxt = next((s for s in order if s not in ob["done"]), None)
         if step != nxt:
@@ -204,19 +267,21 @@ class Service:
     def _ob_store(self, tid, sid, b, ob):
         if self.s.get("stores", sid):
             raise ValueError("store id taken")
-        if not b.get("name") or "." not in b.get("domain", "") or b.get("currency") not in ("USD", "EUR", "GBP", "CAD", "AUD"):
+        name, domain = text(b, "name", 80), text(b, "domain", 253).lower()
+        if not DOMAIN.fullmatch(domain) or b.get("currency") not in ("USD", "EUR", "GBP", "CAD", "AUD"):
             raise ValueError("name, a domain and a supported currency are required")
-        self.s.put("stores", sid, {"id": sid, "tenant": tid, "name": b["name"], "domain": b["domain"], "currency": b["currency"], "orders": 0}, "onboarding")
-        return f"{b['name']} ({b['domain']})"
+        self.s.put("stores", sid, {"id": sid, "tenant": tid, "name": name, "domain": domain, "currency": b["currency"], "orders": 0}, "onboarding")
+        return f"{name} ({domain})"
 
     def _ob_shopify(self, tid, sid, b, ob):
-        if not b.get("shop", "").endswith(".myshopify.com"):
+        shop = text(b, "shop", 100, required=False).lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.myshopify\.com", shop):
             raise ValueError("shop must be a .myshopify.com domain")
-        missing = {"read_orders", "read_discounts"} - set(b.get("scopes", []))
+        missing = {"read_orders", "read_discounts"} - {s for s in _list(b, "scopes") if isinstance(s, str)}
         if missing:
             raise ValueError("missing scopes: " + ", ".join(sorted(missing)))
         self._connect(tid, sid, "shopify")
-        return "connected " + b["shop"]
+        return "connected " + shop
 
     def _ob_pixel(self, tid, sid, b, ob):
         hb = self.adapter(sid, "pixel").call("heartbeat", domain=self.s.get("stores", sid)["domain"])
@@ -226,7 +291,7 @@ class Service:
         return f"{hb['events']} events seen; cookie is set server-side (1st party, 400 days)"
 
     def _ob_ad_platforms(self, tid, sid, b, ob):
-        chosen = [c for c in b.get("platforms", []) if c in ("meta", "google_ads", "reddit_ads")]
+        chosen = [c for c in _list(b, "platforms") if c in ("meta", "google_ads", "reddit_ads")]
         if not chosen:
             raise ValueError("connect at least one ad platform")
         if "meta" in chosen:
@@ -250,10 +315,10 @@ class Service:
         return b["provider"] + " with Arbiter's question set"
 
     def _ob_codes(self, tid, sid, b, ob):
-        codes = b.get("codes", [])
+        codes = _list(b, "codes", 500)
         seen = set()
         for c in codes:
-            if not c.get("code") or not c.get("owner") or c.get("channel") not in ("affiliate", "creator"):
+            if not isinstance(c, dict) or not isinstance(c.get("code"), str) or not isinstance(c.get("owner"), str) or not c.get("code") or not c.get("owner") or c.get("channel") not in ("affiliate", "creator"):
                 raise ValueError("every code needs an owner and a channel (affiliate or creator)")
             if c["code"].upper() in seen:
                 raise ValueError("code listed twice: " + c["code"])
@@ -269,7 +334,7 @@ class Service:
         return f"{n} backfill jobs queued"
 
     def _ob_first_report(self, tid, sid, b, ob):
-        open_jobs = [j for j in self.jobs.list() if j["payload"].get("store") == sid and j["status"] not in ("done", "dropped")]
+        open_jobs = [j for j in self.jobs.list(limit=10000, tenant=tid) if j["payload"].get("store") == sid and j["status"] not in ("done", "dropped")]
         if open_jobs:
             raise ValueError(f"{len(open_jobs)} backfill jobs still running")
         st = self.s.get("stores", sid)
@@ -304,7 +369,7 @@ class Service:
             tid = p["tenant"]
             have = {x["id"] for x in self.s.list("proposals") if x["tenant"] == tid}
             made = 0
-            for prop in learn.learner(self.data[tid], self.config(tid)):
+            for prop in learn.learner(self.data[tid], self.config(tid), live=self.live):
                 if prop["id"] not in have:
                     self.s.put("proposals", f"{tid}:{prop['id']}", dict(prop, tenant=tid, at=self.now()), "pending")
                     made += 1
@@ -315,16 +380,34 @@ class Service:
             res = resolve.run(self.orders(p["tenant"]), self.config(p["tenant"]))
             return {"orders": len(res), "version": self.s.setting("config:" + p["tenant"])}
 
-    def run_jobs(self):
-        return self.jobs.run_due()
+    def jobs_for(self, uid, tid, limit=200):
+        self.roles.require(uid, tid, "read", self.audit)
+        return self.jobs.list(limit=limit, tenant=tid)
+
+    def audit_for(self, uid, tid, limit=500):
+        """Only this tenant's entries: the tenant itself, its records, its stores and its jobs."""
+        self.roles.require(uid, tid, "read", self.audit)
+        under = [tid] + ["store:" + s["id"] for s in self.s.list("stores") if s["tenant"] == tid]
+        return self.audit.entries(limit=limit, under=under, jobs_of=tid)
+
+    def run_jobs(self, limit=100):
+        return self.jobs.run_due(limit)
 
     def retry(self, uid, tid, job_id):
         role = self.roles.require(uid, tid, "job.retry", self.audit)
         j = self.jobs.get(job_id)
         if not j or j["payload"].get("tenant") != tid:
-            raise KeyError(job_id)
-        self.jobs.retry(job_id, uid)
+            raise NotFound(job_id)
+        if not self.jobs.retry(job_id, uid):
+            raise ValueError(f"job {job_id} is {j['status']}; only a dead job can be retried")
         return {"retried": job_id, "role": role}
+
+
+def _list(body, key, limit=50):
+    v = body.get(key, [])
+    if not isinstance(v, list) or len(v) > limit:
+        raise ValueError(f"{key} must be a list of at most {limit}")
+    return v
 
 
 def _clean(d):
@@ -366,10 +449,10 @@ def demo_run():
         svc.run_jobs()
     c.t += 6 * 3600
     step("lee", "approve brand-nav at Fernhollow (viewer)", svc.decide, "lee", "fernhollow", "brand-nav", True)
-    step("dana", "approve claude-claims at Fernhollow", svc.decide, "dana", "fernhollow", "claude-claims", True)
-    step("dana", "reject claude-claims at Fernhollow", svc.decide, "dana", "fernhollow", "claude-claims", False,
+    step("dana", "approve meta-claims at Fernhollow", svc.decide, "dana", "fernhollow", "meta-claims", True)
+    step("dana", "reject meta-claims at Fernhollow", svc.decide, "dana", "fernhollow", "meta-claims", False,
          "Platform claims are what we reconcile against; they can't be the evidence.")
-    step("ops", "approve claude-identity at Fernhollow (operator)", svc.decide, "ops", "fernhollow", "claude-identity", True)
+    step("ops", "approve loose-identity at Fernhollow (operator)", svc.decide, "ops", "fernhollow", "loose-identity", True)
     step("ines", "read Fernhollow's channels (other tenant)", svc.channels, "ines", "fernhollow")
     step("ines", "approve brand-nav at Kestrel", svc.decide, "ines", "kestrel", "brand-nav", True)
     c.t += 3600

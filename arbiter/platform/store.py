@@ -1,6 +1,7 @@
 """SQLite store. One schema file, applied in order; the same SQL runs on Postgres with the
 types noted in schema comments. Records are JSON documents in typed collections, so each product
 keeps its own domain model and still gets history, search by status and a single backup file."""
+import contextlib
 import json
 import os
 import sqlite3
@@ -24,6 +25,7 @@ SCHEMA = [
         action TEXT NOT NULL, target TEXT, detail TEXT, prev_hash TEXT NOT NULL, hash TEXT NOT NULL)""",
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL)",
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
+    "ALTER TABLE jobs ADD COLUMN lease_until REAL",
 ]
 
 
@@ -31,33 +33,75 @@ class Conflict(Exception):
     """Someone else saved the record first."""
 
 
+class Rows:
+    def __init__(self, rows, lastrowid, rowcount):
+        self.rows, self.lastrowid, self.rowcount = rows, lastrowid, rowcount
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
 class Store:
     def __init__(self, path=":memory:", clock=time.time):
         self.path, self.clock = path, clock
         if path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10)
         self.db.row_factory = sqlite3.Row
-        self.lock = threading.RLock()
+        if path != ":memory:":
+            self.db.execute("PRAGMA journal_mode=WAL")     # the API reads while the worker writes
+        self.lock, self._depth = threading.RLock(), 0
         self.migrate()
 
     def migrate(self):
-        with self.lock:
-            for sql in SCHEMA:
+        """Apply the statements this database has not seen yet, all or none."""
+        with self.tx():
+            self.db.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+            row = self.db.execute("SELECT version FROM schema_version").fetchone()
+            for sql in SCHEMA[row[0] if row else 0:]:
                 self.db.execute(sql)
-            if not self.db.execute("SELECT 1 FROM schema_version").fetchone():
-                self.db.execute("INSERT INTO schema_version VALUES (?)", (len(SCHEMA),))
+            self.db.execute("DELETE FROM schema_version")
+            self.db.execute("INSERT INTO schema_version VALUES (?)", (len(SCHEMA),))
+
+    @contextlib.contextmanager
+    def tx(self):
+        """One write transaction: no other thread or process writes in between, and an error undoes all of it.
+        Nested calls join the outer transaction."""
+        with self.lock:
+            if self._depth == 0:
+                self.db.execute("BEGIN IMMEDIATE")
+            self._depth += 1
+            try:
+                yield
+            except BaseException:
+                self._depth -= 1
+                if self._depth == 0:
+                    self.db.execute("ROLLBACK")
+                raise
+            self._depth -= 1
+            if self._depth == 0:
+                self.db.execute("COMMIT")
 
     def x(self, sql, args=()):
+        """Rows are read before the lock is let go, so another thread's rollback can't break a half-read cursor."""
         with self.lock:
-            return self.db.execute(sql, args)
+            cur = self.db.execute(sql, args)
+            return Rows(cur.fetchall() if cur.description else [], cur.lastrowid, cur.rowcount)
 
     # records
     def put(self, collection, id, data, status=None, expect_version=None):
         now = self.clock()
-        with self.lock:
+        with self.tx():
             row = self.db.execute("SELECT version FROM records WHERE collection=? AND id=?", (collection, id)).fetchone()
             if row is None:
+                if expect_version:
+                    raise Conflict(f"{collection}/{id} does not exist")
                 self.db.execute("INSERT INTO records VALUES (?,?,?,?,1,?,?)", (collection, id, status, json.dumps(data), now, now))
                 return 1
             if expect_version is not None and row["version"] != expect_version:
@@ -70,7 +114,7 @@ class Store:
         row = self.x("SELECT * FROM records WHERE collection=? AND id=?", (collection, id)).fetchone()
         return None if row is None else dict(json.loads(row["data"]), _status=row["status"], _version=row["version"])
 
-    def list(self, collection, status=None, limit=500):
+    def list(self, collection, status=None, limit=5000):
         q, a = "SELECT * FROM records WHERE collection=?", [collection]
         if status:
             q, a = q + " AND status=?", a + [status]

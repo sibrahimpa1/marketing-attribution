@@ -13,6 +13,9 @@ CHANNEL_LABEL = {
 PAID = ["meta", "google", "reddit"]
 
 # Which platform claims conversions for a channel (the platform's own reporting).
+# Reporting currency is USD. Fixed rates keep the synthetic quarter the same on every run.
+USD = {"USD": 1.0, "GBP": 1.3, "EUR": 1.1, "CAD": 0.72, "AUD": 0.65}
+
 PLATFORMS = {
     "meta": {"label": "Meta Ads Manager", "channel": "meta", "window": "7-day click, 1-day view"},
     "google": {"label": "Google Ads", "channel": "google", "window": "30-day click, data-driven"},
@@ -30,12 +33,12 @@ SURVEY_OPTIONS = {
     "Creator, influencer or podcast": "creator",
     "Email from you": "email",
     "Friend or family": "wom",
-    "Other": "?text",                    # free text, read by Claude (recorded)
+    "Other": "?text",                    # free text, read through samples.json
 }
 ANSWER_FOR = {"meta": "Instagram / Facebook", "google": "Google search", "reddit": "Reddit", "affiliate": "A blog or review site",
               "creator": "Creator, influencer or podcast", "email": "Email from you", "organic": "Google search", "wom": "Friend or family"}
 
-# Free-text "Other" answers and what Claude read them as (recorded; see learn.read_free_text).
+# Free-text "Other" answers. What each is read as is in samples.json.
 FREE_TEXT = {
     "meta": ["saw an ad in my reels", "an instagram story ad i think"],
     "creator": ["heard it on the Dog Hours podcast", "Maya's TikTok review", "a youtuber I follow"],

@@ -1,4 +1,4 @@
-"""python -m arbiter demo | service | site"""
+"""python -m arbiter demo | service | site | worker | token <user>"""
 import logging
 import sys
 
@@ -48,6 +48,20 @@ def main(argv):
     if cmd == "site":
         from . import sitebuild
         print("wrote", sitebuild.build())
+        return 0
+    if cmd == "worker":
+        logging.disable(logging.NOTSET)
+        from . import worker
+        return worker.main()
+    if cmd == "token" and len(argv) == 2:
+        import os
+        import time
+        from .data import USERS
+        from .platform.auth import Tokens
+        if argv[1] not in USERS:
+            print("unknown user; one of: " + ", ".join(USERS), file=sys.stderr)
+            return 1
+        print(Tokens(os.environ.get("ARBITER_AUTH_SECRET", ""), time.time).issue(argv[1]))
         return 0
     print(__doc__)
     return 2

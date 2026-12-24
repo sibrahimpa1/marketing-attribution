@@ -22,7 +22,7 @@ def svc():
 def test_learning_job_files_proposals_per_tenant(svc):
     for tid in ("fernhollow", "kestrel", "lumen"):
         ps = svc.proposals("ops", tid)
-        assert {"brand-nav", "claude-claims"} <= {p["id"] for p in ps}
+        assert {"brand-nav", "meta-claims"} <= {p["id"] for p in ps}
 
 
 def test_roles_and_tenant_isolation(svc):
@@ -41,12 +41,12 @@ def test_approve_versions_config_and_code_can_block(svc):
     r = svc.decide("sam", "fernhollow", "brand-nav", True)
     assert r["version"] == 2 and svc.config("fernhollow")["brand_is_navigation"] is True
     with pytest.raises(ValueError, match="code blocked"):
-        svc.decide("dana", "fernhollow", "claude-claims", True)
+        svc.decide("dana", "fernhollow", "meta-claims", True)
     with pytest.raises(ValueError, match="say why"):
-        svc.decide("dana", "fernhollow", "claude-claims", False, " ")
-    assert svc.decide("dana", "fernhollow", "claude-claims", False, "claims are not evidence")["status"] == "rejected"
+        svc.decide("dana", "fernhollow", "meta-claims", False, " ")
+    assert svc.decide("dana", "fernhollow", "meta-claims", False, "claims are not evidence")["status"] == "rejected"
     with pytest.raises(ValueError):
-        svc.decide("dana", "fernhollow", "claude-claims", True)     # no longer pending
+        svc.decide("dana", "fernhollow", "meta-claims", True)     # no longer pending
     assert svc.revert("dana", "fernhollow", 1)["version"] == 3
     assert svc.config("fernhollow")["brand_is_navigation"] is False
     with pytest.raises(Forbidden):
@@ -101,7 +101,7 @@ def test_api():
     s = Service(clock=Clock())
     s.nightly()
     s.run_jobs()
-    c = TestClient(make_app(s))
+    c = TestClient(make_app(s, dev_auth=True))
     assert c.get("/api/health").json()["audit_chain"] is True
     assert [t["id"] for t in c.get("/api/tenants", headers={"X-User": "ines"}).json()] == ["kestrel"]
     assert c.get("/api/t/fernhollow/channels", headers={"X-User": "ines"}).status_code == 403
@@ -110,7 +110,7 @@ def test_api():
     oid = s.orders("fernhollow")[0]["id"]
     assert c.get(f"/api/t/fernhollow/orders/{oid}/trail", headers={"X-User": "lee"}).status_code == 200
     assert c.post("/api/t/fernhollow/proposals/brand-nav/approve", headers={"X-User": "lee"}).status_code == 403
-    assert c.post("/api/t/fernhollow/proposals/claude-claims/approve", headers={"X-User": "dana"}).status_code == 409
+    assert c.post("/api/t/fernhollow/proposals/meta-claims/approve", headers={"X-User": "dana"}).status_code == 409
     assert c.post("/api/t/fernhollow/proposals/brand-nav/approve", headers={"X-User": "dana"}).json()["version"] == 2
     assert len(c.get("/api/t/fernhollow/configs", headers={"X-User": "lee"}).json()) == 2
     ps = c.get("/api/t/fernhollow/proposals", headers={"X-User": "sam"}).json()

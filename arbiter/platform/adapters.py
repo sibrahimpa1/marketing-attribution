@@ -51,15 +51,16 @@ class Live(Adapter):
             raise NotConfigured(f"{self.name}: set {', '.join(self.missing())}")
         return self.request(op, **kw)
 
-    def request(self, op, **kw):  # pragma: no cover - implemented per integration
-        raise NotImplementedError
+    def request(self, op, **kw):
+        raise NotConfigured(f"{self.name}: no live client in this repository")
 
     def status(self):
         return {"name": self.name, "mode": "live", "configured": not self.missing(), "needs": list(self.env)}
 
 
 def pick(name, env, mock, live_cls=None):
-    """Live client when ARBITER_LIVE=1 and its credentials exist, otherwise the mock."""
-    if os.environ.get("ARBITER_LIVE") == "1" and live_cls and all(os.environ.get(e) for e in env):
-        return live_cls(name, env)
+    """The mock, unless ARBITER_LIVE=1. Live mode never falls back to a mock: without a client or its
+    credentials every call fails with NotConfigured, so made-up rows can't pass for a store's data."""
+    if os.environ.get("ARBITER_LIVE") == "1":
+        return (live_cls or Live)(name, env)
     return mock

@@ -99,7 +99,7 @@ def test_learning_improves_truth_and_bad_changes_are_blocked():
         ok_ids = []
         for p in learn.learner(t):
             e = learn.evaluate(t, cfg, p)
-            if p["id"].startswith("claude-"):
+            if p["drafted_by"] == "sample":
                 assert not e["ok"], (tid, p["id"])
             if e["ok"]:
                 ok_ids.append(p["id"])
@@ -111,7 +111,7 @@ def test_learning_improves_truth_and_bad_changes_are_blocked():
 
 def test_claims_policy_blocks_even_a_backtest_win():
     t = T["lumen"]
-    p = next(p for p in learn.learner(t) if p["id"] == "claude-claims")
+    p = next(p for p in learn.learner(t) if p["id"] == "meta-claims")
     e = learn.evaluate(t, CFG, p)
     assert not e["ok"] and e["reasons"][0].startswith("policy")
 
