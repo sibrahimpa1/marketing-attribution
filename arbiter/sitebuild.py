@@ -69,14 +69,20 @@ def payload():
 def csp(html):
     """The page may run its own inline scripts, by hash, and nothing else. It can't call out anywhere."""
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))
-    return "default-src 'none'; script-src " + hashes + "; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+    return "default-src 'none'; script-src " + hashes + "; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
+
+
+def styles():
+    """The font travels inside the page, so nothing is fetched from anywhere."""
+    font = base64.b64encode((WEB / "fonts" / "manrope.woff2").read_bytes()).decode()
+    return (WEB / "style.css").read_text().replace("url(fonts/manrope.woff2)", "url(data:font/woff2;base64," + font + ")")
 
 
 def build(out=ROOT / "site" / "index.html"):
     html = (WEB / "index.html").read_text()
     data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
-    for key, val in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.ARBITER = " + data + ";"),
-                     ("/*ENGINE*/", (WEB / "engine.js").read_text() + (WEB / "plan.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text())):
+    for key, val in (("/*CSS*/", styles()), ("/*DATA*/", "window.ARBITER = " + data + ";"),
+                     ("/*ENGINE*/", (WEB / "engine.js").read_text() + (WEB / "plan.js").read_text()), ("/*APP*/", (WEB / "icons.js").read_text() + (WEB / "app.js").read_text())):
         html = html.replace(key, val)
     html = html.replace("/*CSP*/", csp(html))
     assert not re.search(r"<script[^>]+src=|<link[^>]+href=\"http", html), "the demo page must be self-contained"

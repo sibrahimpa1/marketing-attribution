@@ -5,24 +5,25 @@
 <meta http-equiv="Content-Security-Policy" content="/*CSP*/">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Arbiter</title>
-<meta name="description" content="Marketing attribution for online stores: what each platform claims, what the evidence supports, disputed orders, and where to spend next. Demo with made-up brands.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2374bdea'/%3E%3Cpath d='M7 25 16 7l9 18M11 18h10' fill='none' stroke='%2314161a' stroke-width='3.4'/%3E%3C/svg%3E">
+<meta name="description" content="Marketing attribution for online stores: what each platform claims, what the evidence supports, disputed orders, partner payouts, and where to spend next. Demo with made-up brands.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230369a1'/%3E%3Cpath d='M9 23 16 8l7 15M12 18h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>/*CSS*/</style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<header id="folder">
-  <div class="spine">
-    <a class="logo" href="#ledger" aria-label="Arbiter, ledger"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 27 16 4l11 23M10 18h12" fill="none" stroke="currentColor" stroke-width="4"/></svg><b>Arbiter</b></a>
-    <select id="tenant" aria-label="Company"></select>
-    <span class="gap"></span>
-    <a class="demo" href="https://github.com/sibrahimpa1/marketing-attribution" title="Made-up brands, buyers and orders. Opens the source on GitHub.">Demo data</a>
-    <select id="user" aria-label="Signed in as"></select>
-  </div>
-  <nav id="tabs" aria-label="Main"></nav>
-</header>
-<main id="main" tabindex="-1"></main>
-<div id="toast" role="status" aria-live="polite"></div>
+<div class="app">
+  <aside class="side" id="side">
+    <a class="logo" href="#ledger" aria-label="Arbiter, overview"><span class="mark"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20 12 4l7 16M8 14h8"/></svg></span><b>Arbiter</b></a>
+    <label class="pick company"><span class="ico" id="tenant-ico"></span><select id="tenant" aria-label="Company"></select></label>
+    <nav class="nav" id="tabs" aria-label="Main"></nav>
+    <div class="side-foot">
+      <a class="demo" href="https://github.com/sibrahimpa1/marketing-attribution" title="Made-up brands, buyers and orders. Opens the source on GitHub.">Demo data</a>
+      <label class="pick person"><span class="avatar" id="me" aria-hidden="true"></span><select id="user" aria-label="Signed in as"></select></label>
+    </div>
+  </aside>
+  <main class="main" id="main" tabindex="-1"></main>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script>/*DATA*/</script>
 <script>/*ENGINE*/</script>
 <script>/*APP*/</script>

@@ -4,13 +4,13 @@ Every ad platform claims the same orders. Arbiter gives each order to the channe
 
 **Live demo: https://sibrahimpa1.github.io/marketing-attribution/**
 
-![The ledger: what each platform claims next to what the evidence supports](docs/screenshots/ledger.png)
+![Overview: what each platform claims next to what the evidence supports](docs/screenshots/overview.png)
 
-The demo runs in the browser on three made-up brands. The real cause of every order is planted in the data, so accuracy can be measured. Switch brands at the top left and people, with their roles, at the top right.
+The demo runs in the browser on three made-up brands. The real cause of every order is planted in the data, so accuracy can be measured. Switch brands at the top of the sidebar and people, with their roles, at the bottom.
 
 ## What it does
 
-- **Ledger.** Claims against evidence per channel, in orders or revenue, with geo test results on the same scale.
+- **Overview.** Claims against evidence per channel, in orders or revenue, with geo test results on the same scale, and how credit moves from the first touch through the last click to where the evidence puts it.
 - **Orders.** The path to each order across devices, how surely each device is linked, and which rule decided.
 - **Cases.** A partner or a channel owner disputes an order. You can keep the credit, move that one order, or set a precedent. A precedent is first replayed over the whole ledger and is refused if surveyed buyers in the same situation don't back it. Partner statements can be pasted in and are checked line by line.
 - **Rules.** Proposed rule changes are tested against held-back survey answers and geo tests. Code blocks the ones that fail, a person approves the rest, and any version can be restored.
@@ -62,7 +62,7 @@ The first rule with evidence wins: partner code, the buyer's own answer, last cl
 | Orders, devices and rules | `arbiter/identity.py`, `resolve.py`, `score.py`, `learn.py` |
 | Disputes, budget, geo tests | `arbiter/cases.py`, `plan.py`, `geo.py`, `topdown.py` |
 | Service, roles, API | `arbiter/service.py`, `decisions.py`, `api.py`, `platform/` |
-| Demo page | `web/`, built into `site/index.html` |
+| Demo page | `web/`, built into `site/index.html`. Font: Manrope (OFL). Icons: Lucide (ISC) |
 
 ## Design choices
 
