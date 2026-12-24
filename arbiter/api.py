@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .cases import to_csv
+from .payouts import csv_rows
 from .platform.auth import Forbidden, Tokens, Unauthorized
 from .platform.store import Conflict, Store
 from .service import Service, _clean
@@ -64,6 +65,10 @@ class Statement(BaseModel):
     partner: str = Field(..., max_length=40)
     text: str = Field(..., max_length=200_000)
     open_cases: bool = False
+
+
+class CloseMonth(BaseModel):
+    digest: str = Field(..., max_length=64)
 
 
 class Budget(BaseModel):
@@ -240,6 +245,29 @@ def make_app(svc: Service, tokens: Optional[Tokens] = None, dev_auth: bool = Fal
     @app.post("/api/t/{tid}/statements")
     def statement(tid: str, body: Statement, who: str = Depends(caller)):
         return svc.statement(who, tid, body.partner, body.text, body.open_cases)
+
+    @app.get("/api/t/{tid}/payouts")
+    def payouts(tid: str, who: str = Depends(caller)):
+        return svc.payouts(who, tid)
+
+    @app.get("/api/t/{tid}/payouts/{month}")
+    def payout(tid: str, month: str, who: str = Depends(caller)):
+        return svc.payout(who, tid, month)
+
+    @app.get("/api/t/{tid}/payouts/{month}/{partner}.csv")
+    def payout_csv(tid: str, month: str, partner: str, who: str = Depends(caller)):
+        s = next((s for s in svc.payout(who, tid, month)["statements"] if s["code"] == partner), None)
+        if s is None:
+            raise KeyError(partner)
+        return PlainTextResponse(to_csv(*csv_rows(month, s)), media_type="text/csv")
+
+    @app.post("/api/t/{tid}/payouts/{month}/close")
+    def close_month(tid: str, month: str, body: CloseMonth, who: str = Depends(caller)):
+        return svc.close_month(who, tid, month, body.digest)
+
+    @app.post("/api/t/{tid}/payouts/{month}/reopen")
+    def reopen_month(tid: str, month: str, who: str = Depends(caller)):
+        return svc.reopen_month(who, tid, month)
 
     @app.post("/api/t/{tid}/budget")
     def budget(tid: str, body: Budget = Body(default=Budget()), who: str = Depends(caller)):

@@ -22,6 +22,15 @@ const more = (input.more || []).map(c => {
   const o = t.orders.find(x => x.id === c.order);
   if (c.fn === "best") return Object.assign({ can: P.canRule(o, c.cfg, c.ch, c.partner), standing: P.standing(o, c.cfg, c.ch, c.partner) }, P.best(t, c.cfg, o, c.ch, c.partner));
   if (c.fn === "statement") return P.statement(t, c.cfg, c.partner, c.text);
+  if (c.fn === "sha") return c.texts.map(P.sha256);
+  if (c.fn === "payouts") {
+    const closed = [], at = v => c.cfgs[v - 1];
+    return c.steps.map(s => {
+      const p = P.settle(c.tenant, t, at(s.version), at, closed, s.month, s.cases, c.start);
+      closed.push(p);
+      return Object.assign({ rows: p.statements.map(x => P.payoutRows(s.month, x)), months: P.months(c.start, t.orders, "2026-12-01 02:00") }, p);
+    });
+  }
   if (c.fn === "csv") return P.toCsv(c.header, c.rows);
 });
 process.stdout.write(JSON.stringify(input.more ? { cases: out, more } : out));

@@ -28,7 +28,7 @@
     var cfg = function (c) { var o = {}; Object.keys(D.default_config).forEach(function (k) { o[k] = copy(c[k] === undefined ? D.default_config[k] : c[k]); }); return o; };
     t.admin.proposals.forEach(function (p) { st[p.id] = { status: p.status, by: p.decided_by, note: p.note, version: p.version }; });
     var T = S.T[tid] = { t: t, base: t.tests, history: cfgs.map(function (c) { return { version: c.version, by: c.by, why: c.why, cfg: cfg(c) }; }), props: st, audit: [], fixed: {}, cases: copy(t.admin.cases), exps: copy(t.admin.experiments),
-      plans: [], b: { move: 0.4, locks: [], budget: null, spend: null }, nt: { channel: null, share: 0.3, weeks: 6 }, ob: { done: [], notes: [], err: "" }, st: null };
+      closed: [], plans: [], b: { move: 0.4, locks: [], budget: null, spend: null }, nt: { channel: null, share: 0.3, weeks: 6 }, ob: { done: [], notes: [], err: "" }, st: null };
     T.cfg = T.history[T.history.length - 1].cfg;
     T.v1 = E.truth(t.orders, E.run(t.orders, D.default_config));
     recompute(T);
@@ -83,15 +83,16 @@
   function first(n) { return n.split(" ").map(function (w) { return w.charAt(0); }).slice(0, 2).join(""); }
 
   /* ------------------------------------------------------------ sidebar */
-  var TABS = [["ledger", "Overview", "layout-dashboard"], ["orders", "Orders", "route"], ["cases", "Cases", "gavel"], ["rules", "Rules", "sliders-horizontal"], ["budget", "Budget", "wallet"], ["settings", "Settings", "settings"]];
+  var TABS = [["ledger", "Overview", "layout-dashboard"], ["orders", "Orders", "route"], ["cases", "Cases", "gavel"], ["payouts", "Payouts", "receipt"], ["rules", "Rules", "sliders-horizontal"], ["budget", "Budget", "wallet"]];
   function cover() {
     var T = cur(), n = { cases: T.cases.filter(function (c) { return c.status === "open"; }).length, rules: waiting(T).length };
     $("#tenant-ico").innerHTML = ic("building-2"); $("#me").textContent = first(D.users[S.user].name);
     $("#tenant").innerHTML = Object.keys(D.tenants).map(function (t) { return '<option value="' + t + '"' + (t === S.tid ? " selected" : "") + ">" + esc(D.tenants[t].tenant.name) + "</option>"; }).join("");
     $("#user").innerHTML = people().map(function (u) { return '<option value="' + u + '"' + (u === S.user ? " selected" : "") + ">" + esc(D.users[u].name) + ", " + role(u) + "</option>"; }).join("");
     morph($("#tabs"), TABS.map(function (t) { return '<a href="' + url(t[0]) + '"' + (t[0] === S.view ? ' aria-current="page"' : "") + '><span class="ico">' + ic(t[2]) + "</span>" + t[1] + (n[t[0]] ? '<span class="count">' + n[t[0]] + "</span>" : "") + "</a>"; }).join(""));
-    $(".logo").href = url("ledger");
-    document.title = TABS.filter(function (t) { return t[0] === S.view; })[0][1] + " - Arbiter";
+    $(".logo").href = url("ledger"); $("#gear .ico").innerHTML = ic("settings"); $("#gear").href = url("settings");
+    if (S.view === "settings") $("#gear").setAttribute("aria-current", "page"); else $("#gear").removeAttribute("aria-current");
+    document.title = (TABS.filter(function (t) { return t[0] === S.view; })[0] || [0, "Settings"])[1] + " - Arbiter";
   }
 
   /* ------------------------------------------------------------ overview */
@@ -342,12 +343,12 @@
   }
   function statementView() {
     var T = cur(), ps = T.t.tenant.partners, st = T.st, sel = S.partner && ps.some(function (p) { return p.code === S.partner; }) ? S.partner : ps.filter(function (p) { return p.channel === "affiliate"; })[0].code;
-    var L = { contested: ["Contested", "warn"], answered: ["Buyer named someone else", ""], unsupported: ["No evidence", "bad"], credited: ["Already credited", "good"], unknown: ["Not in the ledger", "bad"], duplicate: ["Duplicate", "bad"] }, order = Object.keys(L);
+    var L = { contested: ["Contested", "warn"], answered: ["Buyer named someone else", ""], unsupported: ["No evidence", "bad"], credited: ["Already credited", "good"], paid: ["Paid", "good"], unknown: ["Not in the ledger", "bad"], duplicate: ["Duplicate", "bad"] }, order = Object.keys(L);
     var out = '<section class="card">' + empty("file-check", "The result shows here.") + "</section>";
     if (st) {
       var openFor = function (r) { return T.cases.some(function (c) { return c.order === r.order && c.partner === st.partner; }); }, fresh = st.rows.filter(function (r) { return r.status === "contested" && !openFor(r); }).length;
       out = '<section class="card flush"><div class="card-head">' + chip("file-check", plural(st.rows.length, "line")) + "<span><b>$" + num(st.commission, 2) + '</b> <span class="mute">commission due</span></span><span class="gap"></span>' + btn(ic("download") + "CSV", "stcsv", "", "sm") + btn(fresh ? "Open " + plural(fresh, "case") : "No new cases", "stopen", "", "go sm", fresh ? denied("case.open") : "Every contested line has a case") + '</div><div class="scroll" tabindex="0" role="region" aria-label="Statement lines"><table><thead><tr><th>Order</th><th>Result</th><th class="r">Value</th></tr></thead><tbody>' +
-        st.rows.slice().sort(function (a, b) { return order.indexOf(a.status) - order.indexOf(b.status); }).slice(0, 300).map(function (r) { return "<tr><td><b>" + (r.usd ? '<a href="' + url("orders/" + r.order) + '">' + esc(r.order) + "</a>" : esc(r.order)) + '</b><span class="sub">' + esc(names(r.why)) + "</span></td><td>" + badge(L[r.status][0], L[r.status][1]) + '</td><td class="r">' + (r.usd ? usd(r.usd) : "") + "</td></tr>"; }).join("") + "</tbody></table></div></section>";
+        st.rows.slice().sort(function (a, b) { return order.indexOf(a.status) - order.indexOf(b.status); }).slice(0, 300).map(function (r) { return "<tr><td><b>" + (r.usd ? '<a href="' + url("orders/" + r.order) + '">' + esc(r.order) + "</a>" : esc(r.order)) + '</b><span class="sub">' + esc(names(r.why).replace(/\d{4}-\d{2}(?= statement)/, function (m) { return mname(m, true); })) + "</span></td><td>" + badge(L[r.status][0], L[r.status][1]) + '</td><td class="r">' + (r.usd ? usd(r.usd) : "") + "</td></tr>"; }).join("") + "</tbody></table></div></section>";
     }
     return '<div class="head"><h1>Partner statement</h1><span class="gap"></span>' + link("cases", "All cases") + '</div><div class="grid stmt"><form class="card" data-form="statement" data-arg="' + S.tid + '">' + (S.err ? '<p class="note err" role="alert" style="margin-bottom:16px">' + ic("triangle-alert") + esc(S.err) + "</p>" : "") + '<div class="field"><label class="lab" for="partner">Partner</label><select id="partner" data-chg="partner">' + ps.map(function (p) { return '<option value="' + p.code + '"' + (p.code === sel ? " selected" : "") + ">" + esc(p.owner) + ", " + p.code + "</option>"; }).join("") +
       '</select></div><div class="field"><label class="lab" for="lines">Orders they claim, one per line or CSV</label><textarea id="lines" data-inp="lines" rows="12">' + esc(S.lines == null || S.linesFor !== S.tid + sel ? sample(sel) : S.lines) + '</textarea></div><button class="btn go">Check statement</button></form>' + out + "</div>";
@@ -360,6 +361,51 @@
     });
     var none = T.t.orders.filter(function (o) { return !o.code && !o.ev.length; }).slice(0, 2).map(function (o) { return o.id + "," + o.value; });
     return "order,amount\n" + ids.concat(none, [ids[0], "WEB-88231,59.00"]).filter(Boolean).join("\n");
+  }
+  /* ------------------------------------------------------------ payouts */
+  function money(c) { return (c < 0 ? "-$" : "$") + num(Math.abs(c) / 100, 2); }
+  function mname(m, long) { return new Date(m + "-01T00:00:00Z").toLocaleDateString("en-GB", { month: long ? "long" : "short", year: long === "year" ? "numeric" : undefined, timeZone: "UTC" }); }
+  function cfgAt(v) { return cur().history.filter(function (h) { return h.version === v; })[0].cfg; }
+  function months() { return P.months(D.start, cur().t.orders, D.today); }
+  function payout(m) {
+    var T = cur(), done = T.closed.filter(function (c) { return c.month === m; })[0];
+    if (done) return done;
+    return P.settle(S.tid, T.t, T.cfg, cfgAt, T.closed.filter(function (c) { return c.month < m; }), m, T.cases, D.start);
+  }
+  /* A dead nightly sync misses the day before it, so only that month waits for it. */
+  function blocked(m) {
+    var T = cur(), first = months().filter(function (x) { return !T.closed.some(function (c) { return c.month === x; }); })[0], bad = stale(), lost;
+    if (first !== m) return { text: "Close " + mname(first, true) + " first", to: "payouts/" + first, go: mname(first, true) };
+    lost = (bad.affiliate || []).concat(bad.creator || []).some(function (j) { return new Date(Date.parse(j.at.slice(0, 10) + "T00:00:00Z") - 864e5).toISOString().slice(0, 7) <= m; });
+    return lost ? { text: "Partner data is missing", to: "settings", go: "Fix" } : null;
+  }
+  function vPayouts() {
+    var T = cur(), all = months(), m = S.id || all.filter(function (x) { return !T.closed.some(function (c) { return c.month === x; }); })[0] || all[all.length - 1];
+    if (all.indexOf(m) < 0) return missing("No payout " + m, "payouts", "Payouts");
+    var ps = T.t.tenant.partners, p = payout(m), shut = T.closed.indexOf(p) >= 0, no = shut ? null : blocked(m), last = shut && T.closed[T.closed.length - 1] === p;
+    var rich = p.statements.slice().sort(function (a, b) { return b.pay - a.pay; })[0].code, code = S.sub || rich, s = p.statements.filter(function (x) { return x.code === code; })[0];
+    if (!s) return missing("No partner " + code + " at " + T.t.tenant.name, "payouts/" + m, mname(m, true));
+    S.pay = p;
+    var adj = 0, moved = {}, n, held = 0; p.statements.forEach(function (x) { adj += x.adjusted; x.adjustments.forEach(function (r) { moved[r.order] = 1; }); }); n = Object.keys(moved).length; p.held.forEach(function (h) { held += h.cents; });
+    var max = Math.max.apply(null, p.statements.map(function (x) { return x.pay; }).concat([1]));
+    return '<div class="head"><div><h1>Payouts</h1><p>12% commission, 1 in 20 orders</p></div><span class="gap"></span><div class="seg" role="group" aria-label="Month">' + all.map(function (x) { var c = T.closed.some(function (y) { return y.month === x; }); return '<a href="' + url("payouts/" + x + (S.sub ? "/" + S.sub : "")) + '"' + (x === m ? ' aria-current="page"' : "") + ">" + (c ? ic("lock") : "") + mname(x) + (c ? '<span class="vh">, closed</span>' : "") + "</a>"; }).join("") + "</div></div>" +
+      '<div class="grid paytop"><section class="card hero"><div class="verdict"><div class="t">' + badge(shut ? "Closed" : no ? esc(no.text) : "Ready to close", "", shut ? "lock" : "") + '<h2 style="margin-top:12px">' + mname(m, "year") + '</h2><p class="huge">' + money(p.pay) + "</p></div>" +
+      (shut ? (last ? btn("Reopen", "unclose", m, "", denied("payout.close")) : "") : no ? link(no.to, no.go, "", "arrow-right") : btn(ic("lock") + "Close " + mname(m, true), "close", m, "", denied("payout.close"))) + "</div></section>" +
+      kpi("Adjustments", money(adj), n ? badge(plural(n, "order"), "accent") : "", "var(--a2)") + kpi("Held in dispute", money(held), p.held.length ? badge(plural(p.held.length, "order"), "warn") : "", "#f59e0b") + "</div>" +
+      '<div class="split pays ' + (S.sub ? "has" : "none") + '"><div class="card flush"><div class="card-head">' + chip("handshake", "Partners") + '</div><div class="rows">' + p.statements.map(function (x) {
+        return '<a class="item" id="p-' + x.code + '" href="' + url("payouts/" + m + "/" + x.code) + '"' + (x.code === code ? ' aria-current="true"' : "") + ">" + tile(CHI[partner(x.code).channel]) + '<span class="t"><b>' + esc(short(x)) + '</b><span class="bar" style="display:block;margin-top:7px"><i style="width:' + (100 * x.pay / max).toFixed(1) + '%"></i></span></span><span class="r"><b>' + money(x.pay) + '</b><span class="sub">' + plural(x.lines.length, "order") + "</span></span></a>"; }).join("") + '</div></div><article class="file"><a class="btn back" href="' + url("payouts/" + m) + '">' + ic("arrow-left") + "All partners</a>" + sheet(T, p, s, shut) + "</article></div>";
+  }
+  /* One partner's statement, laid out as the document they receive. */
+  function sheet(T, p, s, shut) {
+    var m = p.month, held = p.held.filter(function (h) { return h.partner === s.code; }), row = function (r, what, cents, cls) { return "<tr" + (cls ? ' class="' + cls + '"' : "") + '><td><a href="' + url("orders/" + r.order) + '"><b>' + r.order + "</b></a></td><td>" + what + '</td><td class="r"><b>' + cents + "</b></td></tr>"; };
+    var toCase = function (id) { return id ? ' <a href="' + url("cases/" + id) + '">' + id + "</a>" : ""; }, day0 = function (r) { var o = T.t.orders[orderOf(r.order)]; return day(o.t) + ", " + usd(o.usd); };
+    var body = s.adjustments.map(function (r) { return row(r, badge(mname(r.month, true) + " adjustment", r.cents < 0 ? "bad" : "good") + toCase(r["case"]), money(r.cents), "adj"); }).join("") +
+      held.map(function (h) { return row(h, badge("Held", "warn") + toCase(h["case"]), '<span class="mute">' + money(h.cents) + "</span>"); }).join("") + s.lines.map(function (r) { return row(r, '<span class="mute">' + day0(r) + "</span>", money(r.cents)); }).join("");
+    var past = months().filter(function (x) { return x <= m; }).map(function (x) { var c = T.closed.filter(function (y) { return y.month === x; })[0], st = x === m ? s : c && c.statements.filter(function (y) { return y.code === s.code; })[0]; return st ? { m: x, s: st, shut: !!c } : null; }).filter(Boolean);
+    return '<section class="card flush sheet"><div class="sheet-top"><div><h2>' + esc(s.owner) + '</h2><p class="mute">Code ' + s.code + ", " + mname(m, "year") + '</p></div><span class="gap"></span>' + btn(ic("download") + "CSV", "paycsv", s.code, "sm") + "</div>" +
+      (body ? '<div class="scroll" tabindex="0" role="region" aria-label="Statement lines"><table><thead><tr><th>Order</th><th>Sold</th><th class="r">Commission</th></tr></thead><tbody>' + body + "</tbody></table></div>" : empty("receipt", "Nothing earned this month.")) +
+      '<div class="sheet-sum">' + facts([["Orders", money(s.earned)]].concat(s.adjustments.length ? [["Adjustments", money(s.adjusted)]] : [], s.carried ? [["Owed from last month", money(s.carried)]] : [], s.carry ? [["Carried to next month", money(s.carry)]] : [])) + '<div class="total"><span>To pay</span><b>' + money(s.pay) + "</b></div></div></section>" +
+      (!past.some(function (x) { return x.shut; }) ? "" : card(chip("lock-keyhole", "Seals"), '<ol class="chain">' + past.map(function (x) { return '<li class="' + (x.shut ? "on" : "") + '"><span class="tick' + (x.shut ? "" : " off") + '">' + ic(x.shut ? "lock" : "eye") + "</span><div><b>" + mname(x.m, true) + ", " + money(x.s.pay) + '</b><code title="' + x.s.seal + '">' + (x.shut ? x.s.seal.slice(0, 16).replace(/(.{4})(?=.)/g, "$1 ") : "Not closed") + "</code></div></li>"; }).join("") + "</ol>"));
   }
   /* ------------------------------------------------------------ rules */
   var SET = { leaked_codes: "Leaked codes", brand_is_navigation: "Ignore branded search clicks", email_flow_defers: "Earlier click outranks reminder emails", baseline_split: "Unexplained orders go to", identity_threshold: "Device link needed", claims_as_evidence: "Platform claims used as evidence", lookback_days: "Days to look back", view_weight: "Credit for an ad view", "view_weight.meta": "Credit for a Meta view", "view_weight.reddit": "Credit for a Reddit view" };
@@ -520,7 +566,7 @@
     }).join("");
   }
   function sPeople() {
-    var roles = ["owner", "analyst", "viewer", "operator"], W = { read: "Read", "proposal.approve": "Approve rule changes", "proposal.reject": "Reject rule changes", "config.revert": "Restore rules", "connector.manage": "Manage connections", "store.onboard": "Add stores", "member.manage": "Manage people", "job.retry": "Retry syncs", "learn.run": "Ask for proposals", "case.open": "Open cases", "case.rule": "Rule on cases", "plan.approve": "Approve budget", "test.start": "Start geo tests", "test.accept": "Use test results" };
+    var roles = ["owner", "analyst", "viewer", "operator"], W = { read: "Read", "proposal.approve": "Approve rule changes", "proposal.reject": "Reject rule changes", "config.revert": "Restore rules", "connector.manage": "Manage connections", "store.onboard": "Add stores", "member.manage": "Manage people", "job.retry": "Retry syncs", "learn.run": "Ask for proposals", "case.open": "Open cases", "case.rule": "Rule on cases", "payout.close": "Close payouts", "plan.approve": "Approve budget", "test.start": "Start geo tests", "test.accept": "Use test results" };
     return '<section class="card flush"><div class="card-head">' + chip("users", "People") + '</div><ul class="list">' + cur().t.admin.members.map(function (m) { return '<li><span class="avatar">' + first(m.name) + '</span><div class="t"><b>' + esc(m.name) + '</b><span class="sub">' + esc(m.title) + "</span></div>" + badge(cap(m.role), "accent") + "</li>"; }).join("") + '</ul></section><section class="card flush"><div class="card-head">' + chip("lock-keyhole", "Roles") + "</div>" + table("Roles", "<th>May</th>" + roles.map(function (r) { return "<th>" + cap(r) + "</th>"; }).join(""), Object.keys(D.permissions).map(function (a) { return "<tr><td><b>" + (W[a] || a) + "</b></td>" + roles.map(function (r) { var y = D.permissions[a].indexOf(r) >= 0; return '<td><span class="tick' + (y ? "" : " off") + '">' + ic(y ? "check" : "x") + '<span class="vh">' + (y ? "Yes" : "No") + "</span></span></td>"; }).join("") + "</tr>"; }).join(""), 560) + "</section>";
   }
   function sAudit() {
@@ -582,6 +628,13 @@
       S.f.stage = "open"; toast(plural(n, "case") + " opened."); go("cases");
     },
     stcsv: function () { var st = cur().st; save("statement-" + st.partner + ".csv", P.toCsv(["order", "result", "why", "usd"], st.rows.map(function (r) { return [r.order, r.status, r.why, r.usd]; }))); },
+    close: function (m) {
+      var T = cur(), p = S.pay; if (!can("payout.close") || p.month !== m || blocked(m)) return;
+      T.closed.push(p); log("payout.close", S.tid + ":" + m, { note: money(p.pay) + ", rules v" + p.version });
+      toast(mname(m, true) + " closed and sealed.", function () { unclose(T, m); });
+    },
+    unclose: function (m) { if (can("payout.close") && unclose(cur(), m)) toast(mname(m, true) + " is open again."); },
+    paycsv: function (c) { var p = S.pay, s = p.statements.filter(function (x) { return x.code === c; })[0]; save("payout-" + p.month + "-" + c + ".csv", P.toCsv.apply(null, P.payoutRows(p.month, s))); },
     best: function () { cur().b.spend = null; },
     move: function (a) { var b = cur().b; b.move = +a; b.spend = null; },
     design: function (a) { cur().nt.channel = a; go("budget/tests/new"); },
@@ -610,11 +663,13 @@
     discard: function (a) { S.discarding = a; S.focus = "xnote"; },
     retry: function (a) { if (!can("job.retry")) return; cur().fixed[a] = 1; log("job.retry", "job:" + a); toast("Synced."); }
   };
+  /* Only the newest closed month: later statements build on the older ones. */
+  function unclose(T, m) { var p = T.closed[T.closed.length - 1]; if (!p || p.month !== m) return false; T.closed.pop(); log("payout.reopen", S.tid + ":" + m); return true; }
   function prop(id) { return cur().t.proposals.filter(function (p) { return p.id === id; })[0]; }
   function exp(id) { return cur().exps.filter(function (x) { return x.id === id; })[0]; }
   function addCase(order, ch, partner, by, note) {
     var T = cur(), n = 100; T.cases.forEach(function (c) { n = Math.max(n, +c.id.slice(2)); });
-    var c = { id: "C-" + (n + 1), order: order, store: T.t.orders[orderOf(order)].store, ch: ch, partner: partner, by: by, note: note, opened: "2026-12-07", status: "open" };
+    var c = { id: "C-" + (n + 1), order: order, store: T.t.orders[orderOf(order)].store, ch: ch, partner: partner, by: by, note: note, opened: D.today, status: "open" };
     T.cases.push(c); log("case.open", S.tid + ":" + c.id); return c;
   }
   function reopen(c) { c.status = "open"; ["outcome", "reason", "ruled_by", "precedent", "moved", "version"].forEach(function (k) { delete c[k]; }); }
@@ -653,14 +708,14 @@
         c.precedent = { id: id, over: p.over, ev: p.ev, credit: p.credit }; c.moved = p.replay.moved.length;
         cfg.precedents = cfg.precedents.concat([c.precedent]); newVersion(cfg, id + ": " + names(E.describe(p)));
       }
-      c.status = "ruled"; c.outcome = kind; c.reason = why; c.ruled_by = S.user; S.reason = ""; S.pick = null; S.f.stage = "ruled";
+      c.status = "ruled"; c.version = T.cfg.version; c.outcome = kind; c.reason = why; c.ruled_by = S.user; S.reason = ""; S.pick = null; S.f.stage = "ruled";
       log("case." + kind, S.tid + ":" + id, { reason: why });
       toast(kind === "precedent" ? "Precedent set. " + plural(c.moved, "order") + " moved." : kind === "order" ? c.order + " now goes to " + (c.partner ? name(c) : LBL[c.ch]) + "." : id + " closed.", function () { u(); S.f.stage = "open"; go("cases/" + id); });
       go("cases/" + id);
     },
     statement: function () {
       var T = cur(), code = $("#partner").value; S.err = "";
-      try { T.st = P.statement(T.t, T.cfg, code, $("#lines").value); } catch (e) { T.st = null; S.err = e.message.charAt(0).toUpperCase() + e.message.slice(1) + "."; }
+      try { T.st = P.statement(T.t, T.cfg, code, $("#lines").value, P.paidOrders(T.closed, code)); } catch (e) { T.st = null; S.err = e.message.charAt(0).toUpperCase() + e.message.slice(1) + "."; }
       S.lines = $("#lines").value; S.partner = code; S.linesFor = S.tid + code;
     },
     reject: function (id) { var n = $("#rnote").value.trim(); if (!n) { S.focus = "rnote"; return toast("Say why, so it isn't proposed again."); } if (!can("proposal.reject")) return; var u = snapshot(); cur().props[id] = { status: "rejected", by: S.user, note: n }; log("proposal.reject", S.tid + ":" + id, { note: n }); S.rejecting = null; toast("Rejected.", u); },
@@ -683,7 +738,7 @@
   };
 
   /* ------------------------------------------------------------ routes and drawing */
-  var VIEW = { ledger: vLedger, orders: vOrders, cases: vCases, rules: vRules, budget: vBudget, settings: vSettings };
+  var VIEW = { ledger: vLedger, orders: vOrders, cases: vCases, payouts: vPayouts, rules: vRules, budget: vBudget, settings: vSettings };
   var OLD = { truth: "ledger", identity: "orders", signals: "settings/signals", learning: "rules", admin: "settings" };
   function missing(text, to, label) { return '<section class="card"><div class="empty">' + tile("search") + '<h1 style="font-size:20px;color:var(--ink)">' + esc(text) + "</h1>" + link(to, label) + "</div></section>"; }
   function go(to) { var h = url(to); if (location.hash === h) route(); else location.hash = h; }

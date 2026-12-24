@@ -1,4 +1,5 @@
 """The demo page re-resolves every order in the browser after each approval. Same configs, same answers."""
+import hashlib
 import json
 import shutil
 import subprocess
@@ -8,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from arbiter import cases as cases_mod
-from arbiter import geo, learn, plan, resolve, score, topdown
-from arbiter.data import CHANNELS, SURVEY_OPTIONS
+from arbiter import geo, learn, payouts, plan, resolve, score, topdown
+from arbiter.data import CHANNELS, START, SURVEY_OPTIONS
 from arbiter.pipeline import all_tenants
 from arbiter.sitebuild import compact_order
 
@@ -105,6 +106,25 @@ def test_browser_planner_tests_and_cases_match_python():
             text = "\ufeff" + "\r".join('"' + o["id"] + '";85,83' for o in t["orders"][300:]) + '\n"FHUS-1\nx\t9'
             for c in (cfg, dict(cfg, leaked_codes=[t["tenant"]["partners"][-1]["code"]], brand_is_navigation=True, email_flow_defers=True)):
                 add(tid, "statement", cases_mod.statement(t, c, p["code"], text), cfg=c, partner=p["code"], text=text)
+        # three months: closed under the first rules, then new rules, then a ruling that moves a paid order and one held order
+        a = t["tenant"]["partners"][0]["code"]
+        first = payouts.settle(tid, t, cfg, None, [], "2026-09", [])
+        o = next(r["order"] for s in first["statements"] for r in s["lines"])
+        other = next(p for p in t["tenant"]["partners"] if p["code"] != next(s["code"] for s in first["statements"] if s["lines"]))
+        two = dict(cfg, version=2, leaked_codes=[t["tenant"]["partners"][-1]["code"]], brand_is_navigation=True)
+        three = dict(two, version=3, rulings={o: {"ch": other["channel"], "case": "C-1", "partner": other["code"]}})
+        cfgs, held = [cfg, two, three], next(x["id"] for x in t["orders"] if x["code"] == a and payouts.month_of(x["t"]) == "2026-10")
+        steps = [{"month": "2026-09", "version": 1, "cases": []}, {"month": "2026-10", "version": 3, "cases": [{"id": "C-1", "order": o, "status": "ruled", "version": 3}, {"id": "C-2", "order": held, "status": "open"}]},
+                 {"month": "2026-11", "version": 3, "cases": [{"id": "C-1", "order": o, "status": "ruled", "version": 3}, {"id": "C-2", "order": held, "status": "ruled", "version": 3}]}]
+        closed, out = [], []
+        for s in steps:
+            p = payouts.settle(tid, t, cfgs[s["version"] - 1], lambda v: cfgs[v - 1], closed, s["month"], s["cases"])
+            closed.append(p)
+            out.append(dict(p, rows=[payouts.csv_rows(s["month"], x) for x in p["statements"]], months=payouts.months(t["orders"], "2026-12-01 02:00")))
+        assert any(r["cents"] < 0 for s in out[1]["statements"] for r in s["adjustments"]) and out[1]["held"] and payouts.intact(tid, closed) is None
+        add(tid, "payouts", out, cfgs=cfgs, steps=steps, start=START)
+    texts = ["", "abc", "é€𝄞", "a" * 55, "a" * 56, "a" * 64, "b" * 1000]
+    add("lumen", "sha", [hashlib.sha256(x.encode()).hexdigest() for x in texts], texts=texts)
     rows = [["=1+1", 5, "a,b"], ["+x", -3, 'q"q'], ["@s", 1.5, "-2"]]
     add("lumen", "csv", cases_mod.to_csv(["a", "b", "c"], rows), header=["a", "b", "c"], rows=rows)
     data = {"meta": {"survey_options": SURVEY_OPTIONS, "channels": CHANNELS,

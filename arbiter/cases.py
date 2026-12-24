@@ -177,7 +177,7 @@ def seeds(t, cfg):
     return out
 
 
-def statement(t, cfg, partner, text):
+def statement(t, cfg, partner, text, paid=None):
     """A partner's monthly list of orders, checked line by line. Only lines with evidence and no credit are worth a case."""
     if len(text) > 200_000:
         raise ValueError("the statement is larger than 200 KB")
@@ -200,7 +200,9 @@ def statement(t, cfg, partner, text):
             r, a = resolve(o, cfg), answer(o)
             got = earner(o, cfg, r)
             here = [x for x in standing(o, cfg, p["channel"], partner) if x["ok"] and x["kind"] != "survey"]
-            if got == partner:
+            if got == partner and paid and oid in paid:
+                st, why = "paid", "paid on the " + paid[oid] + " statement"
+            elif got == partner:
                 st, why = "credited", "already yours"
             elif not here:
                 st, why = "unsupported", "no click or code from you on this order"
@@ -211,7 +213,7 @@ def statement(t, cfg, partner, text):
         seen.add(oid)
         rows.append({"order": oid[:40], "status": st, "why": why, "usd": o["usd"] if o else 0.0})
     owed = sum(commission(r["usd"]) for r in rows if r["status"] == "credited")
-    return {"partner": partner, "rows": rows, "counts": {s: sum(1 for r in rows if r["status"] == s) for s in ("credited", "contested", "answered", "unsupported", "unknown", "duplicate")},
+    return {"partner": partner, "rows": rows, "counts": {s: sum(1 for r in rows if r["status"] == s) for s in ("credited", "contested", "answered", "unsupported", "unknown", "duplicate", "paid")},
             "commission": owed / 100}
 
 

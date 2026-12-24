@@ -1,11 +1,12 @@
 """What people decide with the ledger: rule on a disputed order, set a precedent, approve a budget split,
-run a geo test. Mixed into Service. Every write is one transaction, is tied to the version of the rules
+run a geo test, close a month of partner commission. Mixed into Service. Every write is one transaction, is tied to the version of the rules
 or of the evidence the person was looking at, and is refused when that has changed."""
+import datetime as dt
 import hashlib
 import json
 import math
 
-from . import cases, geo, plan, topdown
+from . import cases, geo, payouts, plan, topdown
 from .data import CHANNELS, PAID
 from .platform.store import Conflict
 
@@ -48,17 +49,24 @@ class Decisions:
         t = self.data[tid]
         return dict(t, tests=t["tests"] + extra) if extra else t
 
-    def stale(self, tid):
-        """Channels whose data stopped arriving: the newest sync of a feed is dead."""
-        out, seen = {}, set()
+    def dead_syncs(self, tid):
+        """The feeds whose newest sync is dead: [(channels, "store:feed", job)]."""
+        out, seen = [], set()
         for j in self.jobs.list(limit=5000, tenant=tid):             # newest first
             key = (j["payload"].get("store"), j["payload"].get("kind"))
             if j["kind"] != "sync" or key in seen or j["status"] not in ("dead", "done"):
                 continue
             seen.add(key)
             if j["status"] == "dead":
-                for ch in CHANNELS if key[1] in EVERY else [FEEDS[key[1]]]:
-                    out.setdefault(ch, []).append(key[0] + ":" + key[1])
+                out.append((CHANNELS if key[1] in EVERY else [FEEDS[key[1]]], key[0] + ":" + key[1], j))
+        return out
+
+    def stale(self, tid):
+        """Channels whose data stopped arriving, with the feeds at fault."""
+        out = {}
+        for channels, feed, _ in self.dead_syncs(tid):
+            for ch in channels:
+                out.setdefault(ch, []).append(feed)
         return out
 
     def _fresh(self, tid, channels):
@@ -113,7 +121,7 @@ class Decisions:
     def statement(self, uid, tid, partner, text, open_cases=False):
         """Check a partner's list. With open_cases, every contested line that never had a case gets one. Sending it twice changes nothing."""
         role = self.roles.require(uid, tid, "case.open" if open_cases else "read", self.audit)
-        out = cases.statement(self.data[tid], self.config(tid), partner, text)
+        out = cases.statement(self.data[tid], self.config(tid), partner, text, payouts.paid_orders(self._closed(tid), partner))
         if open_cases:
             p = next(p for p in self.data[tid]["tenant"]["partners"] if p["code"] == partner)
             with self.s.tx():
@@ -135,7 +143,7 @@ class Decisions:
         cfg, o = self.config(tid), self.order(tid, c["order"])
         if cfg["version"] != basis:
             raise Conflict(f"the rules moved to v{cfg['version']} while you were looking at v{basis}; reload and check again")
-        new, done = None, {"outcome": outcome, "reason": reason, "ruled_by": uid, "ruled_at": self.now()}
+        new, done = None, {"outcome": outcome, "reason": reason, "ruled_by": uid, "ruled_at": self.now(), "version": basis}
         if outcome == "order":
             ok, why = cases.can_rule(o, cfg, c["ch"], c["partner"])
             if not ok:
@@ -180,6 +188,70 @@ class Decisions:
     def reopen(self, tid, c):
         kept = {k: v for k, v in clean(c).items() if k not in ("outcome", "reason", "ruled_by", "ruled_at", "precedent", "moved", "version")}
         self.s.put("cases", f"{tid}:{c['id']}", kept, "open", expect_version=c["_version"])
+
+    # ---------------------------------------------------------------- partner payouts
+    def _closed(self, tid):
+        return sorted((clean(p) for p in self.s.list("payouts", "closed") if p["tenant"] == tid), key=lambda p: p["month"])
+
+    def _settle(self, tid, month, closed):
+        mine = [dict(clean(c), status=c["_status"]) for c in self.s.list("cases") if c["tenant"] == tid]
+        return payouts.settle(tid, self.data[tid], self.config(tid), lambda v: self.config(tid, v), [c for c in closed if c["month"] < month], month, mine)
+
+    def _payout_block(self, tid, month, closed):
+        """Why this month can't be closed yet, or an empty string."""
+        first = next(m for m in payouts.months(self.orders(tid), self.now()) if m not in {c["month"] for c in closed})
+        if month != first:
+            return "close " + first + " first"
+        for channels, feed, job in self.dead_syncs(tid):                       # a dead nightly sync misses the day before it
+            lost = (dt.datetime.strptime(self.at(job["created_at"]), "%Y-%m-%d %H:%M") - dt.timedelta(days=1)).strftime("%Y-%m")
+            if lost <= month and {"affiliate", "creator"} & set(channels):
+                return "partner data is missing (" + feed + "); fix the sync first"
+        return ""
+
+    def payouts(self, uid, tid):
+        """Every month that has ended, oldest first, with its statements. An open month is a live preview."""
+        self.roles.require(uid, tid, "read", self.audit)
+        closed, out = self._closed(tid), []
+        done = {c["month"]: c for c in closed}
+        for m in payouts.months(self.orders(tid), self.now()):
+            out.append(dict(done[m], status="closed") if m in done else dict(self._settle(tid, m, closed), status="open", blocked=self._payout_block(tid, m, closed)))
+        return {"months": out, "broken_at": payouts.intact(tid, closed)}
+
+    def payout(self, uid, tid, month):
+        p = next((p for p in self.payouts(uid, tid)["months"] if p["month"] == month), None)
+        if p is None:
+            from .service import NotFound
+            raise NotFound(month)
+        return p
+
+    def close_month(self, uid, tid, month, digest):
+        """digest: of the preview the person was looking at. If any amount has changed since, nothing is closed."""
+        role = self.roles.require(uid, tid, "payout.close", self.audit)
+        with self.s.tx():
+            p = self.payout(uid, tid, month)
+            if p["status"] == "closed":
+                raise ValueError(month + " is already closed")
+            if p["blocked"]:
+                raise ValueError(p["blocked"])
+            if p["digest"] != digest:
+                raise Conflict("the amounts changed while you were looking; check them again")
+            body = {k: v for k, v in p.items() if k not in ("status", "blocked")}
+            self.s.put("payouts", f"{tid}:{month}", dict(body, tenant=tid, by=uid, at=self.now()), "closed")
+            self.audit.record(uid, "payout.close", f"{tid}:{month}", {"version": p["version"], "cents": p["pay"], "digest": digest}, role=role)
+        return {"month": month, "pay": p["pay"], "digest": digest}
+
+    def reopen_month(self, uid, tid, month):
+        """Only the newest closed month: a later statement already builds on the older ones."""
+        role = self.roles.require(uid, tid, "payout.close", self.audit)
+        with self.s.tx():
+            closed = self._closed(tid)
+            if month not in {c["month"] for c in closed}:
+                raise ValueError(month + " is not closed")
+            if closed[-1]["month"] != month:
+                raise ValueError("reopen " + closed[-1]["month"] + " first")
+            self.s.put("payouts", f"{tid}:{month}", closed[-1], "reopened")
+            self.audit.record(uid, "payout.reopen", f"{tid}:{month}", {"digest": closed[-1]["digest"]}, role=role)
+        return {"month": month}
 
     # ---------------------------------------------------------------- budget
     def basis(self, tid):

@@ -125,7 +125,10 @@ class Service(Decisions):
 
     # ---------------------------------------------------------------- basics
     def now(self):
-        return (EPOCH + dt.timedelta(seconds=self.clock())).strftime("%Y-%m-%d %H:%M")
+        return self.at(self.clock())
+
+    def at(self, t):
+        return (EPOCH + dt.timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M")
 
     def adapter(self, sid, kind):
         key = sid + ":" + kind
@@ -515,7 +518,7 @@ def payload(svc=None):
             "onboarding": [dict(_clean(o), status=o["_status"]) for o in svc.s.list("onboarding") if o["tenant"] == tid],
         }
     jobs = [{"id": j["id"], "kind": j["kind"], "tenant": j["payload"].get("tenant"), "store": j["payload"].get("store"), "what": j["payload"].get("kind"),
-             "status": j["status"], "attempts": j["attempts"], "error": j["last_error"]} for j in svc.jobs.list(limit=400)]
+             "status": j["status"], "attempts": j["attempts"], "error": j["last_error"], "at": svc.at(j["created_at"])} for j in svc.jobs.list(limit=400)]
     audit = [{"seq": a["seq"], "at": (EPOCH + dt.timedelta(seconds=a["at"])).strftime("%Y-%m-%d %H:%M"), "actor": a["actor"], "role": a["role"],
               "action": a["action"], "target": a["target"], "detail": a["detail"], "hash": a["hash"][:12]} for a in svc.audit.entries(limit=200)]
     return {"tenants": tenants, "jobs": jobs, "audit": audit, "chain": svc.audit.verify(), "log": svc.log,

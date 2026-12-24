@@ -58,7 +58,7 @@ def tenant_payload(t, svc_t):
 def payload():
     svc = service.payload()
     tenants = all_tenants()
-    return {"start": START, "channels": CHANNELS, "labels": CHANNEL_LABEL, "platforms": PLATFORMS, "survey_options": SURVEY_OPTIONS,
+    return {"start": START, "today": "2026-12-07", "channels": CHANNELS, "labels": CHANNEL_LABEL, "platforms": PLATFORMS, "survey_options": SURVEY_OPTIONS,
             "edge_kinds": KINDS, "edge_tier": KIND_TIER, "default_config": resolve.DEFAULT_CONFIG,
             "guard": {"min_gain": score.MIN_GAIN, "max_loss": score.MAX_LOSS, "min_link_precision": score.MIN_LINK_PRECISION, "ceiling": score.CEILING},
             "users": USERS, "permissions": PERMISSIONS, "tiers": signals.TIERS, "catalog": signals.CATALOG,

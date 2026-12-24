@@ -277,8 +277,8 @@
     rows.forEach(function (r, i) { var b = r.replay.buyers; if (r.replay.ok && b["new"] - b.old > score) { pick = i; score = b["new"] - b.old; } });
     return { rows: rows, pick: pick };
   }
-  function statement(t, cfg, partner, text) {
-    var p = t.tenant.partners.filter(function (x) { return x.code === partner; })[0], by = {}, seen = {}, rows = [], counts = { credited: 0, contested: 0, answered: 0, unsupported: 0, unknown: 0, duplicate: 0 }, owed = 0;
+  function statement(t, cfg, partner, text, paid) {
+    var p = t.tenant.partners.filter(function (x) { return x.code === partner; })[0], by = {}, seen = {}, rows = [], counts = { credited: 0, contested: 0, answered: 0, unsupported: 0, unknown: 0, duplicate: 0, paid: 0 }, owed = 0;
     if (text.length > 200000) throw new Error("the statement is larger than 200 KB");
     if (!p) throw new Error("unknown partner");
     t.orders.forEach(function (o) { by[o.id] = o; });
@@ -291,7 +291,8 @@
       else if (!o) { st = "unknown"; why = "no such order in the ledger"; }
       else {
         var r = E().resolve(o, cfg), a = answer(o), got = earner(o, cfg, r), here = standing(o, cfg, p.channel, partner).filter(function (x) { return x.ok && x.kind !== "survey"; });
-        if (got === partner) { st = "credited"; why = "already yours"; }
+        if (got === partner && paid && paid[id]) { st = "paid"; why = "paid on the " + paid[id] + " statement"; }
+        else if (got === partner) { st = "credited"; why = "already yours"; }
         else if (!here.length) { st = "unsupported"; why = "no click or code from you on this order"; }
         else if (r.rule === "survey" && a && a !== p.channel) { st = "answered"; why = "the buyer named " + a; }
         else { st = "contested"; why = here[0].text + "; credited to " + (got || top(r.credit)); }
@@ -306,6 +307,83 @@
   function safeCell(v) { var s = String(v); if (typeof v !== "number" && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
   function toCsv(header, rows) { return [header].concat(rows.map(function (r) { return r; })).map(function (r, i) { return r.map(i ? safeCell : String).join(","); }).join("\r\n") + "\r\n"; }
 
+  /* ------------------------------------------------------------ payouts (arbiter/payouts.py) */
+  var K = [];
+  (function () { for (var n = 2; K.length < 64; n++) { for (var d = 2, ok = true; d * d <= n; d++) if (n % d === 0) { ok = false; break; } if (ok) K.push((Math.cbrt(n) % 1) * 4294967296 | 0); } })();
+  /* SHA-256 without crypto.subtle, which is asynchronous. Input is text. */
+  function sha256(text) {
+    var bytes = Array.from(new TextEncoder().encode(text)), bits = bytes.length * 8, h = [2, 3, 5, 7, 11, 13, 17, 19].map(function (p) { return (Math.sqrt(p) % 1) * 4294967296 | 0; }), w = [], i, j;
+    var rot = function (x, n) { return (x >>> n) | (x << (32 - n)); };
+    bytes.push(128); while (bytes.length % 64 !== 56) bytes.push(0);
+    for (i = 7; i >= 0; i--) bytes.push(Math.floor(bits / Math.pow(2, 8 * i)) & 255);
+    for (i = 0; i < bytes.length; i += 64) {
+      for (j = 0; j < 16; j++) w[j] = bytes[i + 4 * j] << 24 | bytes[i + 4 * j + 1] << 16 | bytes[i + 4 * j + 2] << 8 | bytes[i + 4 * j + 3];
+      for (; j < 64; j++) { var a = w[j - 15], b = w[j - 2]; w[j] = w[j - 16] + (rot(a, 7) ^ rot(a, 18) ^ a >>> 3) + w[j - 7] + (rot(b, 17) ^ rot(b, 19) ^ b >>> 10) | 0; }
+      var s = h.slice();
+      for (j = 0; j < 64; j++) {
+        var t1 = s[7] + (rot(s[4], 6) ^ rot(s[4], 11) ^ rot(s[4], 25)) + (s[4] & s[5] ^ ~s[4] & s[6]) + K[j] + w[j] | 0, t2 = (rot(s[0], 2) ^ rot(s[0], 13) ^ rot(s[0], 22)) + (s[0] & s[1] ^ s[0] & s[2] ^ s[1] & s[2]) | 0;
+        s = [t1 + t2 | 0, s[0], s[1], s[2], s[3] + t1 | 0, s[4], s[5], s[6]];
+      }
+      h = h.map(function (x, k) { return x + s[k] | 0; });
+    }
+    return h.map(function (x) { return (x >>> 0).toString(16).padStart(8, "0"); }).join("");
+  }
+  function monthOf(start, t) { return new Date(Date.parse(start + "T00:00:00Z") + Math.floor(t) * 864e5).toISOString().slice(0, 7); }
+  function months(start, orders, now) { var m = {}; orders.forEach(function (o) { m[monthOf(start, o.t)] = 1; }); return Object.keys(m).filter(function (x) { return x < now.slice(0, 7); }).sort(); }
+  function seal(tid, month, s) {
+    return sha256([tid, month, s.code, s.prev || "", s.carried].concat(s.lines.map(function (r) { return r.order + ":" + r.cents; }), s.adjustments.map(function (r) { return r.order + ":" + r.month + ":" + r.cents; }), [s.pay, s.carry]).join("\n"));
+  }
+  function sum(rows) { return rows.reduce(function (a, r) { return a + r.cents; }, 0); }
+  function settle(tid, t, cfg, cfgAt, closed, month, cases, start) {
+    var paid = {}, prev = {}, carry = {}, frozen = {}, disputed = {}, ruled = {}, lines = {}, adjust = {}, held = [], cache = {};
+    var put = function (d, k, v) { (d[k] = d[k] || []).push(v); };
+    closed.forEach(function (c) {
+      frozen[c.month] = c.version;
+      c.statements.forEach(function (s) {
+        prev[s.code] = s.seal; carry[s.code] = s.carry;
+        s.lines.concat(s.adjustments).forEach(function (r) { var g = paid[r.order] = paid[r.order] || {}; g[s.code] = (g[s.code] || 0) + r.cents; });
+      });
+    });
+    cases.forEach(function (c) {
+      if (c.status === "open") disputed[c.order] = disputed[c.order] || c.id;
+      else if (c.version && c.version >= (ruled[c.order] || [0])[0]) ruled[c.order] = [c.version, c.id];
+    });
+    t.orders.forEach(function (o) {
+      var m = monthOf(start, o.t); if (m > month || (m !== month && !frozen[m])) return;
+      var by = ruled[o.id], v = m === month ? cfg.version : Math.max(frozen[m], by ? by[0] : 0);
+      var who = earner(o, cache[v] = cache[v] || (v === cfg.version ? cfg : cfgAt(v))), had = paid[o.id] || {}, due = commission(o.usd);
+      if (disputed[o.id]) { if (who && !had[who]) held.push({ order: o.id, "case": disputed[o.id], partner: who, cents: due }); return; }
+      var codes = Object.keys(had); if (who && codes.indexOf(who) < 0) codes.push(who);
+      codes.sort().forEach(function (code) {
+        var diff = (code === who ? due : 0) - (had[code] || 0);
+        if (diff && m === month) put(lines, code, { order: o.id, cents: diff });
+        else if (diff) put(adjust, code, { order: o.id, month: m, cents: diff, "case": by ? by[1] : null });
+      });
+    });
+    var out = t.tenant.partners.map(function (p) {
+      var s = { code: p.code, owner: p.owner, lines: lines[p.code] || [], adjustments: adjust[p.code] || [], carried: carry[p.code] || 0, prev: prev[p.code] || null };
+      s.earned = sum(s.lines); s.adjusted = sum(s.adjustments);
+      var total = s.earned + s.adjusted + s.carried;
+      s.pay = Math.max(0, total); s.carry = Math.min(0, total); s.seal = seal(tid, month, s);
+      return s;
+    });
+    return { month: month, version: cfg.version, statements: out, held: held, pay: out.reduce(function (a, s) { return a + s.pay; }, 0), digest: sha256(out.map(function (s) { return s.seal; }).join("\n")) };
+  }
+  /* Orders this partner has been paid for: order to the month of the statement. */
+  function paidOrders(closed, code) {
+    var sum = {}, when = {}, out = {};
+    closed.forEach(function (c) { c.statements.forEach(function (s) { if (s.code === code) s.lines.concat(s.adjustments).forEach(function (r) { sum[r.order] = (sum[r.order] || 0) + r.cents; when[r.order] = c.month; }); }); });
+    Object.keys(sum).forEach(function (o) { if (sum[o] > 0) out[o] = when[o]; });
+    return out;
+  }
+  function payoutRows(month, s) {
+    var rows = s.lines.map(function (r) { return [r.order, month, "commission", r.cents / 100, ""]; }).concat(s.adjustments.map(function (r) { return [r.order, r.month, "adjustment", r.cents / 100, r["case"] || ""]; }));
+    if (s.carried) rows.push(["", month, "carried over", s.carried / 100, ""]);
+    if (s.carry) rows.push(["", month, "carried to next month", -s.carry / 100, ""]);
+    return [["order", "month", "type", "usd", "case"], rows.concat([["", month, "to pay", s.pay / 100, s.seal]])];
+  }
+
   root.ArbiterPlan = { PAID: PAID, recommend: recommend, curve: curve, ordersAt: ordersAt, PRE: PRE, LENGTHS: LENGTHS, design: design, outcome: outcome, readout: readout,
-    top: top, answer: answer, standing: standing, canRule: canRule, best: best, replay: replay, statement: statement, toCsv: toCsv, commission: commission, earner: earner };
+    top: top, answer: answer, standing: standing, canRule: canRule, best: best, replay: replay, statement: statement, toCsv: toCsv, commission: commission, earner: earner,
+    sha256: sha256, monthOf: monthOf, months: months, settle: settle, payoutRows: payoutRows, paidOrders: paidOrders };
 })(typeof window !== "undefined" ? window : globalThis);

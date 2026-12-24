@@ -111,6 +111,7 @@ PERMISSIONS = {
     "case.open": ["owner", "analyst", "viewer"],
     "case.rule": ["owner", "analyst"],
     "plan.approve": ["owner"],
+    "payout.close": ["owner"],
     "test.start": ["owner", "analyst"],
     "test.accept": ["owner", "analyst"],
 }
