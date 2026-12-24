@@ -28,7 +28,7 @@
     var m = SURVEY[s.a];
     if (m === "?google") {
       var paid = usable.filter(function (e) { return e.k === "click" && e.ch === "google" && !e.brand; });
-      return paid.length ? ["google", "said Google search and clicked a non-brand Google ad"] : ["organic", "said Google search, with no non-brand ad click: organic search"];
+      return paid.length ? ["google", "said Google search and clicked a non-brand Google ad"] : ["organic", "said Google search, without an ad click"];
     }
     if (m === "?text") return s.ch ? [s.ch, 'free text "' + s.text + '", read as ' + s.ch] : [null, null];
     return [m, 'answered "' + s.a + '"'];
@@ -79,7 +79,7 @@
     }
     // 1. code
     var code = o.code;
-    if (code && cfg.leaked_codes.indexOf(code) >= 0) steps.push({ rule: "code", out: "demoted", why: code + " is on this tenant's leaked-code list: it proves a discount, not a referral" });
+    if (code && cfg.leaked_codes.indexOf(code) >= 0) steps.push({ rule: "code", out: "demoted", why: code + " is on the leaked-code list" });
     else if (code) { var cc = {}; cc[o.code_ch] = 1.0; return done("code", cc, "unique code " + code + " belongs to " + o.code_owner, 0.97); }
     else steps.push({ rule: "code", out: "absent", why: "no partner code at checkout" });
     // 2. survey
@@ -95,7 +95,7 @@
       var p = cfg.claims_as_evidence[i];
       if (o.cl.indexOf(p) >= 0) { var c3 = {}; c3[CLAIM_CHANNEL[p]] = 1.0; return done("claim", c3, p + " claims this order", 0.5); }
     }
-    steps.push({ rule: "claim", out: o.cl.length ? "ignored" : "absent", why: o.cl.length ? "claimed by " + o.cl.join(", ") + "; claims are checked, never used as evidence" : "no platform claims it" });
+    steps.push({ rule: "claim", out: o.cl.length ? "ignored" : "absent", why: o.cl.length ? "claimed by " + o.cl.join(", ") + "; a claim is not evidence" : "no platform claims it" });
     // 4. clicks
     var clicks = usable.filter(function (e) { return e.k === "click"; }), notes = [];
     if (cfg.brand_is_navigation) {
@@ -137,12 +137,12 @@
     } else steps.push({ rule: "view", out: "absent", why: "no view in the window" });
     // 6. baseline
     if (Object.keys(cfg.baseline_split).length) {
-      steps.push({ rule: "baseline", out: "won", why: "nothing else qualifies: split the way buyers with no other evidence answered the survey" });
+      steps.push({ rule: "baseline", out: "won", why: "nothing else qualifies; split by what buyers without evidence answered" });
       var spl = split(cfg), bc = {};
       Object.keys(spl).forEach(function (k) { if (spl[k] > 0) bc[k] = r3(spl[k]); });
       return { credit: bc, rule: "baseline", conf: 0.35, steps: steps };
     }
-    steps.push({ rule: "baseline", out: "won", why: "nothing else qualifies: organic and direct demand" });
+    steps.push({ rule: "baseline", out: "won", why: "nothing else qualifies" });
     return { credit: { organic: 1.0 }, rule: "baseline", conf: 0.6, steps: steps };
   }
 

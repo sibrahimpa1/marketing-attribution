@@ -1,455 +1,612 @@
-/* Arbiter demo. Evidence, signals and admin state come from Python; every approval re-runs
-   web/engine.js (held identical to resolve.py and score.py by a parity test) over all orders,
-   so credit, accuracy and the backtest move live. */
+/* The page. It holds state, checks roles and draws. Every number comes from engine.js and plan.js. */
 (function () {
   "use strict";
-  var D = window.ARBITER, E = window.ArbiterEngine;
+  var D = window.ARBITER, E = window.ArbiterEngine, P = window.ArbiterPlan;
   E.init(D);
+  var CH = D.channels, LBL = D.labels, PAID = P.PAID;
   var $ = function (s) { return document.querySelector(s); };
-  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
-  var fmt = function (n, d) { return Number(n).toLocaleString("en-US", { maximumFractionDigits: d || 0, minimumFractionDigits: d || 0 }); };
-  var CH = D.channels, LBL = D.labels;
-  var COLOR = { meta: "#7fa6f2", google: "#e9c46a", reddit: "#f0895a", affiliate: "#c3a6ec", creator: "#ef82b4", email: "#5fc9c9", organic: "#9c947f", wom: "#86d4ad" };
-  var RULE_INFO = {
-    code: ["Partner code", "A unique code proves the partner. Leaked codes prove nothing."],
-    survey: ["Buyer's answer", "Beats any click. 'Google search' is settled by click evidence."],
-    claim: ["Platform claim", "Checked against orders, never evidence."],
-    click: ["Last linked click", "Click id or UTM on a touch linked above the identity threshold."],
-    view: ["View-through", "Counts at the tenant's view weight."],
-    baseline: ["Baseline", "Organic and direct, or the learned split."]
-  };
-  var START = new Date(D.start + "T00:00:00Z");
-  function day(t) { var d = new Date(START.getTime() + t * 86400000); return d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }); }
-  function ago(a) { return a < 1 ? (Math.round(a * 24 * 10) / 10) + " h" : (Math.round(a * 10) / 10) + " d"; }
-  function toast(t) { var el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.h); toast.h = setTimeout(function () { el.classList.remove("show"); }, 3400); }
-  function sw(c) { return '<span class="dot" style="background:' + COLOR[c] + '"></span>'; }
-  function cfgKeys(c) { var o = {}; Object.keys(D.default_config).forEach(function (k) { o[k] = JSON.parse(JSON.stringify(c[k])); }); return o; }
+  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
+  var num = function (n, d) { return Number(n).toLocaleString("en-US", { maximumFractionDigits: d || 0, minimumFractionDigits: d || 0 }); };
+  var usd = function (n) { return (n < 0 ? "-$" : "$") + num(Math.abs(n)); };
+  var plus = function (n, f) { return (n > 0 ? "+" : "") + (f || num)(n); };
+  var pts = function (n) { return plus(Math.round(n * 10) / 10, function (v) { return num(v, 1); }); };
+  var pc = function (x, d) { return num(100 * x, d || 0) + "%"; };
+  var copy = function (x) { return JSON.parse(JSON.stringify(x)); };
+  var plural = function (n, w) { return num(n) + " " + w + (n === 1 ? "" : "s"); };
+  var DAY0 = Date.parse(D.start + "T00:00:00Z");
+  function day(t) { return new Date(DAY0 + t * 864e5).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }); }
+  function before(a) { var h = a * 24; return h < 1 ? Math.max(1, Math.round(h * 60)) + " min" : h < 48 ? num(h, h < 10 ? 1 : 0) + " h" : num(a, 1) + " days"; }
+  var SRC = { gclid: "Google click", fbclid: "Meta click", rdt_cid: "Reddit click", ref: "Partner link", utm: "Tagged link", klaviyo: "Email click", impression: "Ad view" };
+  var RULE = { code: "Partner code", survey: "Buyer's answer", claim: "Platform claim", click: "Last click", view: "Ad view", baseline: "No evidence", ruling: "Ruling", precedent: "Precedent" };
+  var OUT = { won: "Decides", absent: "Nothing", "not reached": "Not needed", ignored: "Not used", demoted: "Leaked", unclear: "Unclear", overruled: "Overruled", "held out": "Hidden" };
+  var FEED = { meta: "meta", google_ads: "google", reddit_ads: "reddit", klaviyo: "email", impact: "affiliate" };
 
   /* ------------------------------------------------------------ state */
-  var S = { tid: "fernhollow", user: "dana", view: "truth", order: {}, gorder: {}, thr: null, filter: { q: "", rule: "", ch: "" }, reject: null, T: {}, ob: {} };
+  var S = { tid: "fernhollow", user: "dana", view: "ledger", id: "", sub: "", unit: "orders", open: {}, actual: false, f: { q: "", rule: "", ch: "", stage: "open" }, T: {} };
   Object.keys(D.tenants).forEach(function (tid) {
-    var t = D.tenants[tid], cfgs = t.admin.configs.slice().sort(function (a, b) { return a.version - b.version; });
-    var status = {};
-    t.admin.proposals.forEach(function (p) { status[p.id] = { status: p.status, by: p.decided_by, note: p.note, version: p.version }; });
-    var T = S.T[tid] = { t: t, cfg: cfgKeys(cfgs[cfgs.length - 1]), history: cfgs.map(function (c) { return { version: c.version, by: c.by, why: c.why, cfg: cfgKeys(c) }; }),
-      status: status, audit: [], jobs: {} };
+    var t = D.tenants[tid], cfgs = t.admin.configs.slice().sort(function (a, b) { return a.version - b.version; }), st = {};
+    var cfg = function (c) { var o = {}; Object.keys(D.default_config).forEach(function (k) { o[k] = copy(c[k] === undefined ? D.default_config[k] : c[k]); }); return o; };
+    t.admin.proposals.forEach(function (p) { st[p.id] = { status: p.status, by: p.decided_by, note: p.note, version: p.version }; });
+    var T = S.T[tid] = { t: t, base: t.tests, history: cfgs.map(function (c) { return { version: c.version, by: c.by, why: c.why, cfg: cfg(c) }; }), props: st, audit: [], fixed: {}, cases: copy(t.admin.cases), exps: copy(t.admin.experiments),
+      plans: [], b: { move: 0.4, locks: [], budget: null, spend: null }, nt: { channel: null, share: 0.3, weeks: 6 }, ob: { done: [], notes: [], err: "" }, st: null };
+    T.cfg = T.history[T.history.length - 1].cfg;
     T.v1 = E.truth(t.orders, E.run(t.orders, D.default_config));
-    T.v1bt = E.backtest(t.orders, D.default_config, t.tests);
-    recompute(tid);
+    recompute(T);
   });
-  function recompute(tid) {
-    var T = S.T[tid], O = T.t.orders;
+  function recompute(T) {
+    var O = T.t.orders;
+    T.t.tests = T.base.concat(T.exps.filter(function (x) { return x.status === "accepted"; }).map(function (x) { return { id: x.id, channel: x.channel, measured: x.result.measured, ci: x.result.ci, method: x.result.method, weeks: "" }; }));
     T.res = E.run(O, T.cfg); T.truth = E.truth(O, T.res); T.bt = E.backtest(O, T.cfg, T.t.tests); T.tot = E.totals(T.res);
-    T.evals = {};
+    T.rev = {}; CH.forEach(function (c) { T.rev[c] = 0; });
+    O.forEach(function (o, i) { Object.keys(T.res[i].credit).forEach(function (c) { T.rev[c] += o.usd * T.res[i].credit[c]; }); });
+    T.evals = {}; T.best = {};
   }
   function cur() { return S.T[S.tid]; }
-  function role(uid, tid) { var m = D.users[uid || S.user].memberships; return m[tid || S.tid] || m["*"]; }
-  function can(action) { return (D.permissions[action] || []).indexOf(role()) >= 0; }
-  function usersFor(tid) { return Object.keys(D.users).filter(function (u) { var m = D.users[u].memberships; return m[tid] || m["*"]; }); }
-  function evalP(p) { var T = cur(); if (!T.evals[p.id]) T.evals[p.id] = E.evaluate(T.t, T.cfg, p); return T.evals[p.id]; }
-  function pending() { var T = cur(); return T.t.proposals.filter(function (p) { return !T.status[p.id] || T.status[p.id].status === "pending"; }); }
-  function stamp() { return "2026-12-07 " + new Date().toTimeString().slice(0, 5); }
-  function audit(action, target, detail) { cur().audit.unshift({ at: stamp(), actor: S.user, role: role(), action: action, target: target, detail: detail || {}, local: true }); }
-
-  /* ------------------------------------------------------------ chrome */
-  function chrome() {
-    var T = cur(), t = T.t;
-    $("#tenantSel").innerHTML = Object.keys(D.tenants).map(function (tid) { return '<option value="' + tid + '"' + (tid === S.tid ? " selected" : "") + ">" + esc(D.tenants[tid].tenant.name) + "</option>"; }).join("");
-    $("#stores").innerHTML = t.admin.stores.map(function (s) { return "<span><b>" + esc(s.name) + '</b><em class="status ' + s.status + '">' + s.status + "</em></span>"; }).join("");
-    $("#userSel").innerHTML = usersFor(S.tid).map(function (u) { return '<option value="' + u + '"' + (u === S.user ? " selected" : "") + ">" + esc(D.users[u].name) + " · " + role(u) + "</option>"; }).join("");
-    var r = role();
-    $("#roleNote").textContent = D.users[S.user].title + ". " + (r === "viewer" ? "Can read, can't approve." : r === "operator" ? "Support access across tenants; can't approve changes." : r === "analyst" ? "Can approve and reject proposals." : "Owns this tenant: approves, reverts, manages connectors and members.");
-    document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.dataset.v === S.view); });
-    $("#pendingCount").textContent = pending().length || "";
-    var lc = t.last_click, d = T.truth.accuracy - T.v1.accuracy;
-    $("#score").innerHTML =
-      cell("main", "Arbiter · orders credited right", fmt(T.truth.accuracy, 1) + "%", d ? '<span class="delta ' + (d > 0 ? "up" : "down") + '">' + (d > 0 ? "+" : "") + fmt(d, 1) + " since v1</span>" : "") +
-      cell("", "Channel accuracy", fmt(100 - T.truth.misallocated, 1) + "%", "") +
-      cell("bad", "Last click", fmt(lc.accuracy, 1) + "%", "") +
-      cell("bad", "Platforms claim", fmt(t.claims.total / t.orders.length, 2) + "×", "<i>of real orders</i>") +
-      cell("", "Backtest agreement", fmt(T.bt.agreement, 1) + "%", "<i>" + T.bt.n + " held out</i>") +
-      '<div class="cell cfg"><small>Config</small><b class="num">v' + T.cfg.version + '</b><span class="demo-only" style="margin-top:4px">accuracy uses planted truth</span></div>';
-    function cell(cls, label, val, extra) { return '<div class="cell ' + cls + '"><small>' + label + '</small><b>' + val + (extra || "") + "</b></div>"; }
-  }
-
-  /* ------------------------------------------------------------ 01 truth vs claims */
-  function vTruth() {
-    var T = cur(), t = T.t, N = t.orders.length, rc = t.claims;
-    var lcTot = t.last_click.totals, claimBy = {};
-    rc.rows.forEach(function (r) { claimBy[r.channel] = (claimBy[r.channel] || 0) + r.claimed; });
-    var real = {}; CH.forEach(function (c) { real[c] = 0; }); t.orders.forEach(function (o) { real[o.truth]++; });
-    var geo = {}; T.bt.geo.forEach(function (g) { geo[g.channel] = g; });
-    var max = 0; CH.forEach(function (c) { max = Math.max(max, claimBy[c] || 0, T.tot[c], lcTot[c], real[c]); });
-    var X = function (v) { return (100 * v / max).toFixed(2) + "%"; };
-    var rows = CH.map(function (c) {
-      var mm = t.mmm.channels[c], cl = claimBy[c] || 0, ov = cl && T.tot[c] ? cl / T.tot[c] : null;
-      return '<div class="chrow"><div class="lab">' + "<b>" + sw(c) + " " + LBL[c] + "</b><span>" + (cl ? fmt(cl) + " claimed" : "no platform reports it") + '</span></div><div class="bars">' +
-        (cl ? '<div class="claim" style="width:' + X(cl) + '" title="Claimed by the platform: ' + fmt(cl) + '"></div>' : "") +
-        '<div class="cred" style="width:' + X(T.tot[c]) + '" title="Arbiter credit: ' + fmt(T.tot[c], 1) + '"></div>' +
-        '<div class="last" style="left:' + X(lcTot[c]) + '" title="Last click: ' + lcTot[c] + '"></div>' +
-        (geo[c] ? '<div class="tick" style="left:' + X(geo[c].measured / 100 * N) + '" title="' + geo[c].test + ' measured ' + geo[c].measured + '% incremental"></div>' : "") +
-        (mm && mm.share ? '<div class="mmm" style="left:' + X(mm.share / 100 * N) + '" title="MMM estimate: ' + mm.share + '%"></div>' : "") +
-        '<div class="truth" style="left:' + X(real[c]) + '" title="Planted truth (demo only): ' + real[c] + '"></div>' +
-        '</div><div class="num" style="text-align:right"><b>' + fmt(T.tot[c]) + '</b><br><span class="faint" style="font-size:11.5px">' + fmt(100 * T.tot[c] / N, 1) + '%</span></div><div class="over ' + (ov > 1.5 ? "hi" : "") + '">' + (ov ? fmt(ov, 2) + "×" : "—") + "</div></div>";
-    }).join("");
-    var methods = [
-      ["Platform-reported (sum of claims)", fmt(rc.total / N, 2) + "× orders", "every platform counts the same order"],
-      ["Last click (GA-style, one cookie)", fmt(t.last_click.accuracy, 1) + "%", "channel accuracy " + fmt(100 - t.last_click.misallocated, 1) + "%"],
-      ["Arbiter v1 (default rules)", fmt(T.v1.accuracy, 1) + "%", "channel accuracy " + fmt(100 - T.v1.misallocated, 1) + "%"],
-      ["Arbiter now (v" + T.cfg.version + ")", fmt(T.truth.accuracy, 1) + "%", "channel accuracy " + fmt(100 - T.truth.misallocated, 1) + "%"]
-    ].map(function (m, i) { return '<div class="method"><div><b style="font-weight:600">' + m[0] + '</b><br><span class="note">' + m[2] + '</span></div><div class="num" style="font-size:18px;color:' + (i < 2 ? "var(--coral)" : "var(--amber)") + '">' + m[1] + "</div></div>"; }).join("");
-    var recon = rc.rows.map(function (r) {
-      var cr = T.tot[r.channel], ov = cr ? r.claimed / cr : null;
-      return "<tr><td><b>" + esc(r.label) + '</b><br><span class="faint" style="font-size:11.5px">' + esc(r.window) + '</span></td><td class="r num">' + fmt(r.claimed) + '</td><td class="r num">' + fmt(r.matched) + '</td><td class="r num">' + fmt(r.modelled) + '</td><td class="r num">' + fmt(r.shared) +
-        '</td><td class="r num" style="color:var(--amber)">' + fmt(cr, 1) + '</td><td class="r num" style="color:' + (ov > 1.5 ? "var(--coral)" : "var(--ink)") + '">' + (ov ? fmt(ov, 2) + "×" : "—") + "</td></tr>";
-    }).join("");
-    return head("01 · Truth vs claims", t.tenant.name + ": what actually drove " + fmt(N) + " orders",
-      "Each platform grades its own homework, with its own windows and its own identity graph. Arbiter matches every claim to a real order, counts each order once, and credits it by evidence. Bars are orders; the over-count is claims over Arbiter's credit.") +
-      '<div class="card verdict"><div class="lose"><small>Platforms claim</small><div class="big">' + fmt(rc.total) + ' <i>conversions</i></div><p>for ' + fmt(N) + " real orders: " + fmt(rc.multi) + " orders claimed by two or more platforms, " + fmt(rc.rows.reduce(function (a, r) { return a + r.modelled; }, 0)) + ' modelled conversions match no order.</p></div>' +
-      '<div class="lose"><small>Last click gets right</small><div class="big">' + fmt(t.last_click.accuracy, 1) + '<i>%</i></div><p>of orders, judged against the planted cause. One cookie, no codes, no survey, branded search wins.</p></div>' +
-      '<div class="win"><small>Arbiter gets right</small><div class="big">' + fmt(T.truth.accuracy, 1) + '<i>%</i></div><p>of orders with config v' + T.cfg.version + ". " + (T.cfg.version > 1 ? "Up from " + fmt(T.v1.accuracy, 1) + "% at v1." : "Approve the learning proposals to see it move.") + '</p></div>' +
-      '<div class="win"><small>Budget split within</small><div class="big">' + fmt(T.truth.misallocated, 1) + '<i> pts</i></div><p>of orders sit in the wrong channel (last click: ' + fmt(t.last_click.misallocated, 1) + ' pts). <span class="demo-only">planted truth</span></p></div></div>' +
-      '<div class="grid2" style="grid-template-columns:1.55fr 1fr"><div class="card"><h2>Channel by channel <span>orders, ' + day(21) + " – " + day(90.9) + '</span></h2><div class="legend"><span><i class="sw" style="border:1.5px solid var(--coral);background:var(--coral-soft)"></i>Platform claims</span><span><i class="sw" style="background:var(--amber)"></i>Arbiter credit</span><span><i class="sw" style="width:2px;height:12px;background:var(--ink2)"></i>Last click</span><span><i class="sw" style="width:0;height:12px;border-left:2px dotted var(--mint)"></i>Geo / lift test</span><span><i class="sw" style="width:7px;height:7px;transform:rotate(45deg);background:var(--sky)"></i>MMM</span><span><i class="sw" style="width:2px;height:12px;background:var(--lilac)"></i>Planted truth (demo only)</span></div>' +
-      '<div class="chrow" style="padding-top:8px;padding-bottom:8px"><span class="tag">Channel</span><span></span><span class="tag" style="text-align:right">Credited</span><span class="tag" style="text-align:right">Over-count</span></div>' + rows + "</div>" +
-      '<div style="display:flex;flex-direction:column;gap:16px"><div class="card"><h2>Methods, scored</h2><div class="pad" style="padding-top:6px;padding-bottom:6px">' + methods + '</div></div>' +
-      '<div class="card"><h2>Reconciliation <span>claims → orders</span></h2><table><tr><th>Platform</th><th class="r">Claimed</th><th class="r">Matched</th><th class="r">Modelled</th><th class="r">Shared</th><th class="r">Arbiter</th><th class="r">Over</th></tr>' + recon + '</table><div class="pad note">Claimed revenue $' + fmt(rc.claimed_revenue) + " against real revenue $" + fmt(rc.revenue) + ". Matched: the claim names a real order (order id from server-side events). Shared: another platform claims the same order.</div></div></div></div>";
-  }
-
-  function head(kicker, title, lede, right) {
-    return '<div class="head"><div><div class="kicker">' + kicker + "</div><h1>" + esc(title) + "</h1>" + (lede ? "<p>" + lede + "</p>" : "") + "</div>" + (right || "") + "</div>";
-  }
-
-  /* ------------------------------------------------------------ 02 credit trail */
-  function defaultOrder(T) {
-    var o = T.t.orders.filter(function (o) {
-      return !o.code && !o.survey && o.cl.length >= 3 && o.ev.some(function (e) { return e.brand && e.k === "click"; }) &&
-        o.ev.some(function (e) { return e.k === "click" && !e.brand && !e.flow && e.conf >= 0.8 && e.ch === o.truth && e.ch !== "google"; });
-    })[0];
-    return (o || T.t.orders[0]).id;
-  }
-  function creditBar(credit) {
-    return '<div class="creditbar">' + Object.keys(credit).sort(function (a, b) { return credit[b] - credit[a]; }).map(function (c) { return '<span title="' + LBL[c] + " " + Math.round(credit[c] * 100) + '%" style="width:' + (credit[c] * 100) + "%;background:" + COLOR[c] + '"></span>'; }).join("") + "</div>";
-  }
-  function topCh(credit) { return Object.keys(credit).sort(function (a, b) { return credit[b] - credit[a]; })[0]; }
-  function vOrders() {
-    var T = cur(), O = T.t.orders, f = S.filter;
-    if (!S.order[S.tid]) S.order[S.tid] = defaultOrder(T);
-    var idx = {}; O.forEach(function (o, i) { idx[o.id] = i; });
-    var list = O.map(function (o, i) { return [o, T.res[i]]; }).filter(function (x) {
-      var o = x[0], r = x[1];
-      return (!f.q || o.id.toLowerCase().indexOf(f.q.toLowerCase()) >= 0 || (o.code || "").toLowerCase().indexOf(f.q.toLowerCase()) >= 0) && (!f.rule || r.rule === f.rule) && (!f.ch || r.credit[f.ch]);
+  function role(uid) { var m = D.users[uid || S.user].memberships; return m[S.tid] || m["*"]; }
+  function can(a) { return (D.permissions[a] || []).indexOf(role()) >= 0; }
+  function who(uid) { return uid === "system" ? "System" : (D.users[uid] || { name: uid }).name; }
+  function people() { return Object.keys(D.users).filter(function (u) { var m = D.users[u].memberships; return m[S.tid] || m["*"]; }); }
+  function log(action, target, detail) { cur().audit.unshift({ at: "This session", actor: S.user, role: role(), action: action, target: target, detail: detail || {} }); }
+  function evalP(p) { var T = cur(); return T.evals[p.id] || (T.evals[p.id] = E.evaluate(T.t, T.cfg, p)); }
+  function waiting(T) { return T.t.proposals.filter(function (p) { return !T.props[p.id] || T.props[p.id].status === "pending"; }); }
+  function orderOf(id) { var T = cur(); for (var i = 0; i < T.t.orders.length; i++) if (T.t.orders[i].id === id) return i; return -1; }
+  function newVersion(cfg, why) { var T = cur(); cfg.version = T.cfg.version + 1; T.cfg = cfg; T.history.push({ version: cfg.version, by: S.user, why: why, cfg: cfg }); recompute(T); }
+  function syncs() { return D.service.jobs.filter(function (j) { return j.tenant === S.tid; }).sort(function (a, b) { return b.id - a.id; }); }
+  function stale() {
+    var out = {}, seen = {}, T = cur();
+    syncs().forEach(function (j) {
+      var k = j.store + ":" + j.what;
+      if (j.kind !== "sync" || seen[k]) return;
+      seen[k] = 1;
+      if (j.status === "dead" && !T.fixed[j.id]) (FEED[j.what] ? [FEED[j.what]] : CH).forEach(function (c) { (out[c] = out[c] || []).push(j); });
     });
-    var shown = list.slice(0, 160);
-    var i = idx[S.order[S.tid]], o = O[i], r = T.res[i];
-    var lefts = '<div class="card"><div class="ofilter"><input id="oq" placeholder="Order id or code" value="' + esc(f.q) + '" aria-label="Search orders"><select id="orule" aria-label="Rule"><option value="">Any rule</option>' + E.RULES.map(function (x) { return '<option value="' + x + '"' + (f.rule === x ? " selected" : "") + ">won by " + x + "</option>"; }).join("") + '</select><select id="och" aria-label="Channel"><option value="">Any channel</option>' + CH.map(function (c) { return '<option value="' + c + '"' + (f.ch === c ? " selected" : "") + ">" + LBL[c] + "</option>"; }).join("") + '</select></div><div class="note" style="padding:7px 12px;border-bottom:1px solid var(--line)">' + fmt(list.length) + " orders" + (list.length > shown.length ? ", first " + shown.length + " shown" : "") + '</div><div class="olist">' +
-      shown.map(function (x) {
-        var o2 = x[0], r2 = x[1], tc = topCh(r2.credit);
-        return '<button class="orow' + (o2.id === o.id ? " on" : "") + '" data-order="' + o2.id + '"><b>' + o2.id + '</b><span class="pill" style="font-size:10px">' + r2.rule + "</span>" + '<div style="grid-column:1/-1">' + creditBar(r2.credit) + "</div><small>" + day(o2.t) + " · $" + fmt(o2.value) + " · " + LBL[tc] + (r2.credit[tc] < 1 ? " " + Math.round(r2.credit[tc] * 100) + "%" : "") + " · " + o2.cl.length + " claim" + (o2.cl.length !== 1 ? "s" : "") + "</small></button>";
-      }).join("") + "</div></div>";
-    var store = T.t.admin.stores.filter(function (s) { return s.id === o.store; })[0];
-    var tc = topCh(r.credit), right = r.credit[o.truth] || 0;
-    var verdict = '<div class="card" style="margin-bottom:16px"><div class="final"><div style="flex:1"><div class="tag">Order ' + o.id + " · " + esc(store.name) + " · " + day(o.t) + " · " + o.cur + " " + fmt(o.value, 2) + " · " + (o.existing ? "returning customer" : "new customer") + '</div><div class="who" style="margin-top:8px">' +
-      Object.keys(r.credit).sort(function (a, b) { return r.credit[b] - r.credit[a]; }).map(function (c) { return sw(c) + " " + LBL[c] + (r.credit[c] < 1 ? ' <span class="num" style="font-size:16px;color:var(--mute)">' + Math.round(r.credit[c] * 100) + "%</span>" : ""); }).join(' <span class="faint">·</span> ') +
-      '</div><div style="margin-top:10px;max-width:520px">' + creditBar(r.credit) + '</div></div><div style="text-align:right"><div class="tag">Decided by</div><div class="num" style="font-size:18px;color:var(--amber);margin:3px 0 8px">rule ' + (E.RULES.indexOf(r.rule) + 1) + " · " + r.rule + '</div><div class="tag">Confidence</div><div class="num" style="font-size:15px">' + r.conf + '</div><div style="margin-top:10px"><span class="demo-only">planted cause: ' + LBL[o.truth] + " " + (right >= 0.999 ? "✓" : right > 0 ? "partly" : "✗") + "</span></div></div></div></div>";
-    var steps = '<div class="card proc" style="margin-bottom:16px"><h2>Proceedings <span>config v' + T.cfg.version + ": the hierarchy, in order</span></h2>" + r.steps.map(function (s, k) {
-      var cls = s.out === "won" ? "won" : s.out === "not reached" ? "skip" : "";
-      return '<div class="step ' + cls + '"><div class="no">' + (k + 1) + '</div><div class="rule">' + s.rule + "<small>" + RULE_INFO[s.rule][0] + '</small></div><div><span class="out ' + (s.out === "held out" ? "held" : s.out) + '">' + s.out + "</span>" + esc(s.why || RULE_INFO[s.rule][1]) + "</div></div>";
-    }).join("") + "</div>";
-    var thr = T.cfg.identity_threshold;
-    var evs = '<div class="card" style="margin-bottom:16px"><h2>Evidence <span>every touch linked to this buyer, last 30 days</span></h2>' +
-      '<div class="ev" style="padding-top:6px;padding-bottom:6px"><span class="tag">Kind</span><span class="tag">Before</span><span class="tag">Touch</span><span class="tag">Identity</span><span class="tag">Device</span></div>' +
-      (o.ev.length ? o.ev.map(function (e) {
-        var used = e.conf >= thr;
-        return '<div class="ev' + (used ? "" : " out-of") + '"><span class="k">' + e.k + '</span><span class="num">' + ago(e.age) + "</span><span>" + sw(e.ch) + " " + LBL[e.ch] + ' <span class="faint mono" style="font-size:11.5px">' + e.src + (e.camp ? " · " + esc(e.camp) : "") + (e.partner ? " · " + esc(e.partner) : "") + "</span>" + (e.brand ? ' <span class="pill coral">branded</span>' : "") + (e.flow ? ' <span class="pill coral">flow email</span>' : "") +
-          '</span><span><div class="conf' + (used ? "" : " low") + '"><i style="width:' + (e.conf * 100) + '%"></i></div><span class="num faint" style="font-size:11px">' + e.conf + (used ? "" : " < " + thr) + '</span></span><span class="faint" style="font-size:11.5px">' + (e.dev ? "checkout" : "other") + "</span></div>";
-      }).join("") : '<div class="pad note">No trackable touch at all: word of mouth, an offline mention, or a code-less creator video.</div>') + "</div>";
-    var side = '<div class="grid2"><div class="card"><h2>Code and survey</h2><div class="pad">' +
-      (o.code ? '<p style="margin:0 0 8px"><span class="pill ' + (T.cfg.leaked_codes.indexOf(o.code) >= 0 ? "coral" : "amber") + '">' + esc(o.code) + "</span> " + esc(o.code_owner) + (T.cfg.leaked_codes.indexOf(o.code) >= 0 ? ' · <span style="color:var(--coral)">leaked</span>' : "") + "</p>" : '<p class="note" style="margin:0 0 8px">No discount code.</p>') +
-      (o.survey ? '<p style="margin:0"><span class="tag">How did you hear about us?</span><br><span style="font:500 17px var(--serif)">“' + esc(o.survey.a === "Other" ? o.survey.text : o.survey.a) + '”</span>' + (o.survey.a === "Other" ? '<br><span class="note">Free text, read as ' + esc(o.survey.ch || "unclear") + "</span>" : "") + (o.ho ? '<br><span class="pill" style="margin-top:6px;color:var(--lilac)">in the backtest holdout</span>' : "") + "</p>" : '<p class="note" style="margin:0">No survey answer (about 55% of buyers skip it).</p>') +
-      '</div></div><div class="card"><h2>Who claims it</h2><div class="pad">' + (o.cl.length ? o.cl.map(function (p) { return '<span class="pill coral" style="margin:0 6px 6px 0">' + esc(D.platforms[p].label) + "</span>"; }).join("") + '<p class="note" style="margin:6px 0 0">' + o.cl.length + " platform" + (o.cl.length > 1 ? "s" : "") + " count this one order as theirs. Arbiter gives it " + (Object.keys(r.credit).length > 1 ? "split credit" : "to one channel") + '.</p>' : '<p class="note" style="margin:0">No platform claims it.</p>') +
-      '<p style="margin:12px 0 0"><a href="#identity" data-gorder="' + o.id + '" class="btn" style="text-decoration:none;display:inline-block">Open identity graph →</a></p></div></div></div>';
-    return head("02 · Credit trail", "Why each order got its credit", "Pick an order. The six rules run in order and the first that qualifies decides; every step says what it saw. Faded touches are linked below the identity threshold and don't count.") +
-      '<div class="trail-wrap">' + lefts + "<div>" + verdict + steps + evs + side + "</div></div>";
-  }
-
-  /* ------------------------------------------------------------ 03 identity graph */
-  function interesting(T) {
-    var scored = T.t.orders.map(function (o) {
-      var emails = o.g.n.filter(function (n) { return n[0].indexOf("em_") === 0; }).length, ck = o.g.n.filter(function (n) { return n[0].indexOf("ck_") === 0; }).length;
-      var prob = o.g.e.some(function (e) { return D.edge_tier[D.edge_kinds[e[2]]] === "probabilistic"; });
-      var kinds = {}; o.g.e.forEach(function (e) { kinds[e[2]] = 1; });
-      return { id: o.id, key: (emails > 1 ? "S" : "") + (prob ? "P" : "") + Object.keys(kinds).length, s: (emails > 1 ? 1 : 5) + (prob ? 3 : 0) + Math.min(ck, 3) + Math.min(o.ev.length, 6) / 2 + Object.keys(kinds).length * 1.5 + (o.ev.some(function (e) { return !e.dev && e.conf >= 0.95 && e.k === "click"; }) ? 4 : 0) };
-    }).filter(function (x) { return x.s >= 6 && T.t.orders.filter(function (o) { return o.id === x.id; })[0].g.n.length <= 9; }).sort(function (a, b) { return b.s - a.s || (a.id < b.id ? -1 : 1); });
-    var out = [], seen = {};
-    scored.forEach(function (x) { if (!seen[x.key] && out.length < 7) { seen[x.key] = 1; out.push(x.id); } });
     return out;
   }
-  function vIdentity() {
-    var T = cur(), O = T.t.orders;
-    var picks = interesting(T);
-    if (!S.gorder[S.tid]) S.gorder[S.tid] = picks[0];
-    if (picks.indexOf(S.gorder[S.tid]) < 0) picks.unshift(S.gorder[S.tid]);
-    var o = O.filter(function (x) { return x.id === S.gorder[S.tid]; })[0];
-    var thr = S.thr == null ? T.cfg.identity_threshold : S.thr;
-    var la = T.t.link_audit, root = "ord_" + o.id;
-    var adj = {}; o.g.e.forEach(function (e) { (adj[e[0]] = adj[e[0]] || []).push(e[1]); (adj[e[1]] = adj[e[1]] || []).push(e[0]); });
-    var layer = {}; layer[root] = 0; var q = [root];
-    while (q.length) { var n = q.shift(); (adj[n] || []).forEach(function (m) { if (layer[m] == null) { layer[m] = layer[n] + 1; q.push(m); } }); }
-    var buyerEmail = (adj[root] || []).filter(function (m) { return m.indexOf("em_") === 0; })[0];
-    var det = {}; o.g.e.forEach(function (e) { if (D.edge_tier[D.edge_kinds[e[2]]] === "deterministic") { (det[e[0]] = det[e[0]] || []).push(e[1]); (det[e[1]] = det[e[1]] || []).push(e[0]); } });
-    function comp(start) { var seen = {}, st = [start]; seen[start] = 1; while (st.length) { var x = st.pop(); (det[x] || []).forEach(function (m) { if (!seen[m]) { seen[m] = 1; st.push(m); } }); } return seen; }
-    var mine = comp(root), owner = {};
-    o.g.n.forEach(function (n) { if (mine[n[0]]) owner[n[0]] = "buyer"; });
-    o.g.n.forEach(function (n) { if (n[0].indexOf("em_") === 0 && !mine[n[0]]) { var c = comp(n[0]); Object.keys(c).forEach(function (k) { owner[k] = "other"; }); } });
-    var conf = {}; o.g.n.forEach(function (n) { conf[n[0]] = n[1]; });
-    // columns: order, emails, cookies by hop distance; touches hang off their cookie on the right
-    var cols = {}, maxL = 0;
-    o.g.n.forEach(function (n) { var l = layer[n[0]] || 0; maxL = Math.max(maxL, l); (cols[l] = cols[l] || []).push(n[0]); });
-    var byCk = {}; o.ev.forEach(function (e) { (byCk[e.ck] = byCk[e.ck] || []).push(e); });
-    var rows = Math.max.apply(null, Object.keys(cols).map(function (l) { return cols[l].reduce(function (a, id) { return a + Math.max(1, (byCk[id] || []).length); }, 0); }).concat([o.ev.length, 3]));
-    var nodeRows = Math.max.apply(null, Object.keys(cols).map(function (l) { return cols[l].length; }));
-    var W = 900, H = Math.max(340, 50 + nodeRows * 78, 50 + o.ev.length * 46), TX = W - 175, colW = (TX - 150) / Math.max(1, maxL), pos = {};
-    Object.keys(cols).forEach(function (l) {
-      var c = cols[l].sort(function (a, b) { return (owner[a] === "other") - (owner[b] === "other") || (a < b ? -1 : 1); });
-      var y = (H - c.length * 78) / 2;
-      c.forEach(function (id) { pos[id] = [60 + l * colW, y + 34]; y += 78; });
-    });
-    var tpos = {}, ty = (H - o.ev.length * 46) / 2;
-    Object.keys(byCk).sort(function (a, b) { return (pos[a] || [0, 0])[1] - (pos[b] || [0, 0])[1]; }).forEach(function (ck) { byCk[ck].forEach(function (e) { tpos[e.id] = [TX, ty + 23]; ty += 46; }); });
-    var line = function (a, b, color, w, dash, op) { var same = Math.abs(a[0] - b[0]) < 1; return '<path d="M' + a[0] + "," + a[1] + " C" + (same ? (a[0] - 70) + "," + a[1] + " " + (a[0] - 70) + "," + b[1] : (a[0] + b[0]) / 2 + "," + a[1] + " " + (a[0] + b[0]) / 2 + "," + b[1]) + " " + b[0] + "," + b[1] + '" fill="none" stroke="' + color + '" stroke-width="' + w + '"' + (dash ? ' stroke-dasharray="' + dash + '"' : "") + ' opacity="' + op + '"/>'; };
-    var svg = '<svg viewBox="0 0 ' + W + " " + H + '" style="width:100%;height:auto;display:block" role="img" aria-label="Identity graph for order ' + o.id + '"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#2a1712"/><line x1="0" y1="0" x2="0" y2="6" stroke="#ef6d50" stroke-width="1.4"/></pattern></defs>';
-    o.ev.forEach(function (e) { if (pos[e.ck]) svg += line([pos[e.ck][0] + 18, pos[e.ck][1]], [tpos[e.id][0] - 8, tpos[e.id][1]], COLOR[e.ch], 1.3, "2 3", e.conf >= thr ? 0.8 : 0.3); });
-    o.g.e.forEach(function (e) {
-      var a = pos[e[0]], b = pos[e[1]], kind = D.edge_kinds[e[2]], prob = D.edge_tier[kind] === "probabilistic";
-      if (a[0] > b[0]) { var tmp = a; a = b; b = tmp; }
-      svg += line(a, b, prob ? "#ef6d50" : "#86d4ad", prob ? 1.6 : 2.2, prob ? "6 5" : "", 0.95);
-      var mx = Math.abs(a[0] - b[0]) < 1 ? a[0] - 52 : (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, label = { "order email": "order", checkout: "checkout", "logged-in session": "login", "email click (Klaviyo _kx)": "Klaviyo click", "IP + user agent (probabilistic)": "IP+UA" }[kind] + " " + e[3];
-      svg += '<rect x="' + (mx - label.length * 3.1 - 6) + '" y="' + (my - 9) + '" width="' + (label.length * 6.2 + 12) + '" height="17" rx="4" fill="#12110e" stroke="' + (prob ? "rgba(239,109,80,.4)" : "#2f2d25") + '"/><text x="' + mx + '" y="' + (my + 3.5) + '" text-anchor="middle" font-size="10.5" fill="' + (prob ? "#ef6d50" : "#cfc7b3") + '">' + esc(label) + "</text>";
-    });
-    o.g.n.forEach(function (n) {
-      var id = n[0], p = pos[id], type = id.split("_")[0], c = n[1], ok = c >= thr, other = owner[id] === "other", unknown = !owner[id];
-      var fill = type === "ord" ? "#f2b44c" : type === "em" ? "#e4cf9a" : "#22211b";
-      var lab = type === "ord" ? (id === root ? o.id : "another order") : type === "em" ? (id === buyerEmail ? "buyer's email" : "another buyer's email") : (other ? "stranger's cookie" : unknown ? "same household?" : "cookie " + id.slice(3, 9));
-      svg += '<g opacity="' + (ok || type !== "ck" ? 1 : 0.5) + '"><circle cx="' + p[0] + '" cy="' + p[1] + '" r="' + (type === "ord" ? 21 : 17) + '" fill="' + (other ? "url(#hatch)" : fill) + '" stroke="' + (other ? "#ef6d50" : unknown ? "#9c947f" : type === "ck" ? "#86d4ad" : "#12110e") + '" stroke-width="2"' + (unknown ? ' stroke-dasharray="4 3"' : "") + "/>" +
-        '<text x="' + p[0] + '" y="' + (p[1] + 4) + '" text-anchor="middle" font-size="12" font-weight="700" fill="' + (type === "ck" || other ? "#efe9da" : "#1b1404") + '">' + (type === "ord" ? "$" : type === "em" ? "@" : "▣") + "</text>" +
-        '<text x="' + p[0] + '" y="' + (p[1] + 33) + '" text-anchor="middle" font-size="11" fill="#cfc7b3">' + esc(lab) + "</text>" +
-        (type === "ord" ? "" : '<text x="' + p[0] + '" y="' + (p[1] + 46) + '" text-anchor="middle" font-size="10" font-family="ui-monospace,Menlo,monospace" fill="' + (ok ? "#86d4ad" : "#ef6d50") + '">' + c + (ok ? "" : " < " + thr) + "</text>") + "</g>";
-    });
-    o.ev.forEach(function (e) {
-      var p = tpos[e.id], ok = e.conf >= thr;
-      svg += '<g opacity="' + (ok ? 1 : 0.4) + '"><rect x="' + (p[0] - 8) + '" y="' + (p[1] - 17) + '" width="172" height="34" rx="6" fill="#1c1b16" stroke="' + COLOR[e.ch] + '" stroke-width="1.2"/><circle cx="' + (p[0] + 4) + '" cy="' + p[1] + '" r="4" fill="' + COLOR[e.ch] + '"/>' +
-        '<text x="' + (p[0] + 14) + '" y="' + (p[1] - 3) + '" font-size="11" font-weight="600" fill="#efe9da">' + esc(e.k + " · " + LBL[e.ch]) + "</text>" +
-        '<text x="' + (p[0] + 14) + '" y="' + (p[1] + 11) + '" font-size="10" font-family="ui-monospace,Menlo,monospace" fill="#9c947f">' + esc(e.src + (e.brand ? " brand" : "") + (e.flow ? " flow" : "") + " · " + ago(e.age) + " before") + "</text></g>";
-    });
-    svg += "</svg>";
-    var usedN = o.ev.filter(function (e) { return e.conf >= thr; }).length;
-    var cross = O.filter(function (x) { return x.ev.some(function (e) { return !e.dev && e.conf >= 0.95; }); }).length;
-    var anyProb = O.filter(function (x) { return x.ev.some(function (e) { return e.conf < 0.8; }); }).length;
-    var r = E.resolve(o, T.cfg);
-    return head("03 · Identity graph", "Sessions, devices, emails and orders, stitched with a confidence", "Each link says what joined two nodes. A node's confidence is the best product of link confidences from the order, so one weak link weakens everything behind it. Deterministic links merge; probabilistic ones (IP + user agent) are drawn but only count above the tenant's threshold.") +
-      '<div class="graph-wrap"><div class="card"><div class="pick"><span class="tag" style="align-self:center;margin-right:4px">Order</span>' + picks.map(function (id) { return '<button data-gorder="' + id + '" class="' + (id === o.id ? "on" : "") + '">' + id + "</button>"; }).join("") + "</div>" +
-      '<div class="slider"><span class="tag">Merge threshold</span><input id="thr" type="range" min="0.5" max="0.99" step="0.01" value="' + thr + '" aria-label="Preview merge threshold"><b class="num" style="color:var(--amber)">' + thr.toFixed(2) + '</b><span class="note">' + usedN + " of " + o.ev.length + " touches count</span></div>" + svg +
-      '<div class="pad note" style="border-top:1px solid var(--line)">Credit at config v' + T.cfg.version + ": <b style=\"color:var(--amber)\">" + Object.keys(r.credit).map(function (c) { return LBL[c] + (r.credit[c] < 1 ? " " + Math.round(r.credit[c] * 100) + "%" : ""); }).join(", ") + "</b> (rule " + r.rule + '). <a href="#orders" data-order="' + o.id + '">Open its credit trail</a>. The slider only previews; the tenant\'s threshold is ' + T.cfg.identity_threshold + " and changes only through Learning. Hatched: another buyer reached through a probabilistic link. Dashed: maybe the buyer's own second device, maybe not.</div></div>" +
-      '<div style="display:flex;flex-direction:column;gap:16px"><div class="card"><h2>Why probabilistic links don\'t merge</h2><div class="pad"><div style="font:400 44px/1 var(--serif);color:var(--coral)">' + Math.round(la.precision * 100) + '%</div><p class="note">Of ' + la.checked + " IP + user-agent links between two cookies we can each pin to an email deterministically, " + la.same_person + " join the same person and " + la.strangers + " join strangers (shared offices, campuses, VPN exits). Merging needs " + Math.round(D.guard.min_link_precision * 100) + "%.</p></div></div>" +
-      '<div class="card"><h2>Link kinds</h2><table>' + D.edge_kinds.map(function (k) { var c = { "order email": 1, checkout: 0.99, "logged-in session": 0.98, "email click (Klaviyo _kx)": 0.97, "IP + user agent (probabilistic)": 0.55 }[k]; return "<tr><td>" + esc(k) + '</td><td class="r num">' + c + '</td><td><span class="pill ' + (D.edge_tier[k] === "deterministic" ? "mint" : "coral") + '">' + D.edge_tier[k] + "</span></td></tr>"; }).join("") + "</table></div>" +
-      '<div class="card"><h2>This tenant</h2><div class="pad"><div class="method"><span>Touches stitched</span><b class="num">' + fmt(T.t.counts.touches) + '</b></div><div class="method"><span>Identity links</span><b class="num">' + fmt(T.t.counts.edges) + '</b></div><div class="method"><span>Orders with a second device linked for sure</span><b class="num">' + fmt(100 * cross / O.length, 1) + '%</b></div><div class="method"><span>Orders with a touch below 0.8</span><b class="num">' + fmt(100 * anyProb / O.length, 1) + "%</b></div></div></div></div></div>";
+  function denied(a) { return can(a) ? "" : D.users[S.user].name + " (" + role() + ") can't do this"; }
+  function btn(label, act, arg, cls, off) { return '<button type="button" class="btn ' + (cls || "") + '" id="b-' + act + "-" + esc(arg || "") + '" data-act="' + act + '" data-arg="' + esc(arg || "") + '"' + (off ? ' disabled title="' + esc(off) + '"' : "") + ">" + label + "</button>"; }
+  function seg(label, act, opts, val) { return '<div class="seg" role="group" aria-label="' + label + '">' + opts.map(function (o) { return '<button type="button" id="s-' + act + "-" + o[0] + '" data-act="' + act + '" data-arg="' + o[0] + '" aria-pressed="' + (String(o[0]) === String(val)) + '">' + o[1] + "</button>"; }).join("") + "</div>"; }
+  function url(v) { return "#" + (S.tid === "fernhollow" ? "" : S.tid + "/") + v; }
+
+  /* ------------------------------------------------------------ cover */
+  var TABS = [["ledger", "Ledger"], ["orders", "Orders"], ["cases", "Cases"], ["rules", "Rules"], ["budget", "Budget"], ["settings", "Settings"]];
+  function cover() {
+    var T = cur(), n = { cases: T.cases.filter(function (c) { return c.status === "open"; }).length, rules: waiting(T).length };
+    $("#tenant").innerHTML = Object.keys(D.tenants).map(function (t) { return '<option value="' + t + '"' + (t === S.tid ? " selected" : "") + ">" + esc(D.tenants[t].tenant.name) + "</option>"; }).join("");
+    $("#user").innerHTML = people().map(function (u) { return '<option value="' + u + '"' + (u === S.user ? " selected" : "") + ">" + esc(D.users[u].name) + ", " + role(u) + "</option>"; }).join("");
+    $("#tabs").innerHTML = TABS.map(function (t) { return '<a href="' + url(t[0]) + '"' + (t[0] === S.view ? ' aria-current="page"' : "") + ">" + t[1] + (n[t[0]] ? "<span>" + n[t[0]] + "</span>" : "") + "</a>"; }).join("");
+    document.title = TABS.filter(function (t) { return t[0] === S.view; })[0][1] + " - Arbiter";
+    var a = $("#tabs [aria-current]"), bar = $("#tabs");
+    if (a.offsetLeft + a.offsetWidth > bar.scrollLeft + bar.clientWidth || a.offsetLeft < bar.scrollLeft) bar.scrollLeft = a.offsetLeft - 16;
   }
 
-  /* ------------------------------------------------------------ 04 signals */
-  function vSignals() {
-    var T = cur(), t = T.t, M = t.signals, N = t.orders.length;
-    var extra = { code_unique: ["code_leaked", "Leaked coupon-site codes: the code's partner was the real cause in"], click_ids: ["brand_clicks", "Branded search clicks: Google Ads was the real cause in"], klaviyo_click: ["flow_clicks", "Abandoned-checkout email clicks: email was the real cause in"] };
-    var ladder = D.tiers.map(function (tr) {
-      var sigs = D.catalog.filter(function (s) { return s.tier === tr.id; });
-      return '<div class="card tier t' + tr.id + '"><div class="tname"><span class="tn" style="color:var(--t' + tr.id + ')">TIER ' + tr.id + "</span><b>" + tr.name + "</b><p>" + tr.about + '</p></div><div class="sigs">' + sigs.map(function (s) {
-        var m = M[s.id], x = extra[s.id], xm = x && M[x[0]];
-        if (s.id === "server_events") xm = null;
-        return '<div class="sig"><h3>' + esc(s.name) + '</h3><div class="src">' + esc(s.source) + '</div><p>' + esc(s.proves) + '</p><p class="fails">✕ ' + esc(s.fails) + "</p>" +
-          (m ? '<div class="meter">' + (m.coverage != null ? "<span><b>" + m.coverage + "%</b>of orders</span>" : "") + (m.precision != null ? '<span><b style="color:' + (m.precision >= 75 ? "var(--mint)" : m.precision >= 50 ? "var(--amber)" : "var(--coral)") + '">' + m.precision + '%</b>right <span class="demo-only" style="font-size:9px">truth</span></span>' : "") + (m.n != null ? "<span><b>" + fmt(m.n) + "</b>seen</span>" : "") + "</div>" : "") +
-          (s.id === "server_events" ? '<p class="note" style="margin-top:8px">The browser pixel alone saw <b style="color:var(--coral)">' + m.pixel_only + "%</b> of these orders (ad blockers, ITP). Server events carry the rest, deduplicated by event_id.</p>" : "") +
-          (xm ? '<p class="note" style="margin-top:8px">' + x[1] + ' <b style="color:var(--coral)">' + xm.precision + "%</b> of " + fmt(xm.n) + ".</p>" : "") + "</div>";
-      }).join("") + "</div></div>";
+  /* ------------------------------------------------------------ ledger */
+  function vLedger() {
+    var T = cur(), t = T.t, N = t.orders.length, rev = S.unit === "revenue", f = rev ? usd : num, bad = stale();
+    var claim = {}, rows = {}, real = {}, tot = rev ? T.rev : T.tot, all = rev ? t.claims.revenue : N, max = 0;
+    CH.forEach(function (c) { claim[c] = 0; real[c] = 0; });
+    t.claims.rows.forEach(function (r) { claim[r.channel] += rev ? r.claimed_revenue : r.claimed; rows[r.channel] = r; });
+    t.orders.forEach(function (o) { real[o.truth] += rev ? o.usd : 1; });
+    CH.forEach(function (c) { max = Math.max(max, claim[c], tot[c], real[c]); });
+    var X = function (v) { return (100 * v / max).toFixed(2) + "%"; }, tests = {};
+    t.tests.forEach(function (x) { tests[x.channel] = x; });
+    var bars = function (c) {
+      var x = tests[c];
+      return '<div class="bars">' + (claim[c] ? '<i class="b-claim" style="width:' + X(claim[c]) + '"></i>' : "") + (x ? '<i class="b-test" style="left:' + X(Math.max(0, x.measured - x.ci) * all) + ";width:" + X(2 * x.ci * all) + '"></i>' : "") +
+        '<i class="b-cred" style="width:' + X(tot[c]) + '"></i>' + (S.actual ? '<i class="b-real" style="left:' + X(real[c]) + '"></i>' : "") + "</div>";
+    };
+    var body = CH.map(function (c) {
+      var r = rows[c], over = claim[c] ? claim[c] / tot[c] : null, x = tests[c], open = S.open[c];
+      return '<tr class="row"><td><button type="button" class="open" id="open-' + c + '" data-act="expand" data-arg="' + c + '" aria-expanded="' + !!open + '"><svg width="8" height="10" viewBox="0 0 8 10" aria-hidden="true"><path d="m2 1 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>' + LBL[c] + "</button>" + (bad[c] ? '<div class="bad" style="padding-left:16px">Data stopped</div>' : "") +
+        '</td><td class="r">' + (r ? f(claim[c]) : '<span class="mute">None</span>') + '</td><td class="r big">' + f(tot[c]) + '</td><td class="chart">' + bars(c) + '</td><td class="r nw ' + (over > 1.5 ? "bad" : "") + '">' + (over ? num(over, 1) + "×" : "") + '</td><td class="r nw hide-s">' + (x ? pc(x.measured) + " ±" + num(100 * x.ci, 1) : "") + "</td></tr>" +
+        '<tr class="barrow"><td colspan="6">' + bars(c) + "</td></tr>" + (open ? '<tr class="detail"><td colspan="6">' + detail(c, r) + "</td></tr>" : "");
     }).join("");
-    var geo = T.bt.geo.length ? '<table><tr><th>Test</th><th>Channel</th><th class="r">Measured</th><th class="r">Arbiter now</th><th class="r">Gap</th></tr>' + T.bt.geo.map(function (g) { var tt = t.tests.filter(function (x) { return x.id === g.test; })[0]; return "<tr><td><b>" + g.test + '</b><br><span class="note">' + esc(tt.method) + " · " + esc(tt.weeks) + "</span></td><td>" + LBL[g.channel] + '</td><td class="r num">' + g.measured + "% ±" + g.ci + '</td><td class="r num" style="color:var(--amber)">' + g.credited + '%</td><td class="r num" style="color:' + (g.gap ? "var(--coral)" : "var(--mint)") + '">' + (g.gap ? g.gap + " pts" : "inside") + "</td></tr>"; }).join("") + "</table>" : '<div class="pad note">No holdout or lift test yet at ' + esc(t.tenant.name) + ". The backtest uses the survey holdout alone, and the learning view shows that it is weaker without one.</div>";
-    var mm = t.mmm, mrows = ["meta", "google", "reddit"].map(function (c) { var cl = t.claims.rows.filter(function (r) { return r.channel === c; })[0]; return "<tr><td>" + sw(c) + " " + LBL[c] + '</td><td class="r num">' + (mm.channels[c].share ? mm.channels[c].share + "%" : "—") + '</td><td class="r num" style="color:var(--amber)">' + fmt(100 * T.tot[c] / N, 1) + '%</td><td class="r num" style="color:var(--coral)">' + fmt(100 * cl.claimed / N, 1) + "%</td></tr>"; }).join("");
-    var bl = t.brand_lift, mx = Math.max.apply(null, bl.series), w = 380, h = 70;
-    var pts = bl.series.map(function (v, i) { return (i * w / (bl.series.length - 1)).toFixed(1) + "," + (h - 6 - v / mx * (h - 14)).toFixed(1); }).join(" ");
-    var spark = '<svg class="spark" viewBox="0 0 ' + w + " " + h + '">' + bl.posts.map(function (p) { var x = p * w / (bl.series.length - 1); return '<rect x="' + x + '" y="0" width="' + (3 * w / (bl.series.length - 1)) + '" height="' + h + '" fill="rgba(239,130,180,.13)"/>'; }).join("") + '<polyline points="' + pts + '" fill="none" stroke="#86d4ad" stroke-width="1.6"/></svg>';
-    return head("04 · Signals", "Every signal, with a stated reliability tier", "The tier decides how a signal is used: proof wins outright, strong signals win when there's no proof, directional ones are weighted, aggregates calibrate and cap, claims are reconciled, theoretical ones are listed with why they're off. Coverage and precision are measured on this tenant's data.") +
-      '<div class="ladder">' + ladder + "</div>" +
-      '<h2 class="sec" style="border:0;padding:26px 0 12px">Top-down checks, this tenant</h2><div class="grid3"><div class="card"><h2>Geo holdouts and lift tests</h2>' + geo + '</div>' +
-      '<div class="card"><h2>MMM vs Arbiter vs claims <span>' + mm.weeks + ' weeks</span></h2><table><tr><th>Channel</th><th class="r">MMM</th><th class="r">Arbiter</th><th class="r">Claims</th></tr>' + mrows + '</table><div class="pad note">Share of orders. MMM base (organic, owned, partners): ' + mm.base_share + "%. A ridge regression of weekly orders on spend; typical error here about ±6 pts.</div></div>" +
-      '<div class="card"><h2>Branded search lift</h2><div class="pad"><div style="display:flex;align-items:baseline;gap:10px"><span style="font:400 38px/1 var(--serif);color:var(--mint)">+' + bl.lift + '%</span><span class="note">branded search clicks per day in the 3 days after a creator post (' + bl.after_posts + " vs " + bl.other_days + ")</span></div>" + spark + '<p class="note" style="margin:6px 0 0">Pink bands: creator posts. Branded search is demand someone else created, which is why the brand-navigation rule exists.</p></div></div></div>';
-  }
-
-  /* ------------------------------------------------------------ 05 learning */
-  function diffHtml(p, cfg) {
-    return p.change.map(function (op) {
-      var cur = op.path.indexOf("view_weight.") === 0 ? cfg.view_weight[op.path.split(".")[1]] : cfg[op.path];
-      var nv = op.op === "add" ? (cur || []).concat([op.value]) : op.value;
-      var show = function (v) { return esc(JSON.stringify(v)); };
-      return "<div>" + op.path + ': <span class="del">' + show(cur) + '</span> → <span class="add">' + show(nv) + "</span></div>";
-    }).join("");
-  }
-  function trow(label, a, b) {
-    var d = Math.round((b - a) * 10) / 10;
-    return "<span>" + label + ' <span class="demo-only">truth</span></span><span class="num">' + fmt(a, 1) + '%</span><span class="num">' + fmt(b, 1) + '%</span><span class="num" style="color:var(--lilac)">' + (d > 0 ? "+" : "") + d + "</span>";
-  }
-  function vLearning() {
-    var T = cur(), t = T.t;
-    var cards = t.proposals.map(function (p) {
-      var st = (T.status[p.id] || { status: "pending" }), isP = st.status === "pending";
-      var ev = isP ? evalP(p) : null;
-      var truthAfter = isP ? E.truth(t.orders, E.run(t.orders, ev.cfg)) : null;
-      var who = p.drafted_by === "sample" ? '<span class="pill sky">sample</span>' : '<span class="pill">learner</span>';
-      var stPill = '<span class="status ' + (isP ? (ev.ok ? "pending" : "blocked") : st.status) + '">' + (isP ? (ev.ok ? "pending approval" : "blocked by code") : st.status + (st.by ? " by " + esc(D.users[st.by] ? D.users[st.by].name : st.by) : "") + (st.version ? " · v" + st.version : "")) + "</span>";
-      var bt = "";
-      if (isP) {
-        bt = '<div class="bt"><span class="tag">Backtest</span><span class="tag r">now</span><span class="tag r">after</span><span class="tag r">Δ</span>' +
-          '<span>Holdout agreement <span class="faint">(' + ev.before.n + ")</span></span><span class=\"num\">" + ev.before.agreement + '%</span><span class="num">' + ev.after.agreement + '%</span><span class="num" style="color:' + (ev.d_ag >= 0 ? "var(--mint)" : "var(--coral)") + '">' + (ev.d_ag > 0 ? "+" : "") + ev.d_ag + "</span>" +
-          ev.after.geo.map(function (g, i) { var b = ev.before.geo[i], d = Math.round((g.gap - b.gap) * 10) / 10; return "<span>" + g.test + " gap, pts</span><span class=\"num\">" + fmt(b.gap, 1) + '</span><span class="num">' + fmt(g.gap, 1) + '</span><span class="num" style="color:' + (d <= 0 ? "var(--mint)" : "var(--coral)") + '">' + (d > 0 ? "+" : "") + d + "</span>"; }).join("") +
-          trow("Orders right", T.truth.accuracy, truthAfter.accuracy) + trow("Channel accuracy", 100 - T.truth.misallocated, 100 - truthAfter.misallocated) + "</div>";
-      } else bt = '<p class="note" style="margin:0">' + (st.status === "approved" ? "Approved and applied." : "Rejected: " + esc(st.note || "")) + "</p>";
-      var canAct = isP && can(ev.ok ? "proposal.approve" : "proposal.reject");
-      var actions = isP ? (S.reject === p.id ?
-        '<div style="display:flex;gap:8px;align-items:center"><input id="rejnote" placeholder="Why? The learner reads rejections" style="background:var(--bg2);border:1px solid var(--line2);border-radius:7px;padding:7px 10px;width:260px"><button class="btn no" data-rejectok="' + p.id + '">Reject</button><button class="btn" data-cancel="1">Cancel</button></div>' :
-        '<div style="display:flex;gap:8px"><button class="btn go" data-approve="' + p.id + '"' + (ev.ok && can("proposal.approve") ? "" : " disabled") + ' title="' + (!can("proposal.approve") ? esc(D.users[S.user].name + " (" + role() + ") can't approve") : ev.ok ? "Apply as config v" + (T.cfg.version + 1) : "Code blocked it") + '">Approve</button><button class="btn no" data-reject="' + p.id + '"' + (can("proposal.reject") ? "" : " disabled") + ">Reject</button></div>") : "";
-      return '<div class="card motion' + (isP ? "" : " done") + '"><div class="top"><div><div style="display:flex;gap:8px;align-items:center">' + who + '<span class="pill">' + esc(p.kind) + "</span>" + stPill + "</div><h3>" + esc(p.title) + '</h3><p class="note" style="margin:6px 0 0;max-width:820px">' + esc(p.rationale) + "</p></div>" + actions + "</div>" +
-        '<div class="body"><div><div class="tag" style="margin-bottom:8px">Evidence</div><ul>' + p.evidence.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + '</ul></div><div><div class="tag" style="margin-bottom:8px">Config change</div><div class="diff">' + diffHtml(p, T.cfg) + '</div></div><div>' + bt + "</div></div>" +
-        (isP ? '<div class="verdictline ' + (ev.ok ? "ok" : "block") + '"><b style="color:' + (ev.ok ? "var(--mint)" : "var(--coral)") + '">' + (ev.ok ? "Code allows it" : "Code blocks it") + "</b><span>" + ev.reasons.map(esc).join(" · ") + "</span></div>" : "") + "</div>";
-    }).join("");
-    var vers = T.history.slice().reverse().map(function (h, i) {
-      return '<div class="ver"><b>v' + h.version + "</b><span>" + esc(h.why) + '<br><span class="faint" style="font-size:11.5px">' + esc(h.by === "system" ? "system" : (D.users[h.by] || { name: h.by }).name) + "</span></span>" + (i > 0 && can("config.revert") ? '<button class="btn" data-revert="' + h.version + '">Revert to</button>' : i === 0 ? '<span class="pill amber">live</span>' : "") + "</div>";
-    }).join("");
-    var g = D.guard;
-    return head("05 · Learning", "Proposals", "The learner reads this tenant's data, never the holdout. Two sample proposals show what the guard refuses. Each one is only a config diff. Code validates it, backtests it against the survey holdout and the geo tests, applies policy, and only then can someone with the right role approve it.") +
-      '<div class="grid2" style="grid-template-columns:1fr 300px;align-items:start"><div>' + cards + '</div><div style="display:flex;flex-direction:column;gap:16px;position:sticky;top:80px"><div class="card"><h2>Config versions</h2><div class="versions">' + vers + '</div></div><div class="card"><h2>What code checks</h2><div class="pad note"><p style="margin-top:0">1. Schema and bounds: only known settings, values in range.</p><p>2. Policy: a platform\'s claim is never evidence for its own credit.</p><p>3. Incrementality ceiling: no tested channel above its holdout + ' + g.ceiling + " pts.</p><p>4. Backtest: no measure worse by more than " + g.max_loss + " pts, one better by " + g.min_gain + "+.</p><p>5. Identity changes: probabilistic links must join the same person " + Math.round(g.min_link_precision * 100) + '%+ of the time.</p><p style="margin-bottom:0">6. A person approves. Every decision lands in the audit trail.</p></div></div></div></div>';
-  }
-
-  /* ------------------------------------------------------------ 06 admin */
-  function vAdmin() {
-    var T = cur(), t = T.t, A = t.admin, tid = S.tid;
-    var stores = '<table><tr><th>Store</th><th>Domain</th><th>Currency</th><th class="r">Orders (qtr)</th><th>Status</th></tr>' + A.stores.map(function (s) { var n = t.orders.filter(function (o) { return o.store === s.id; }).length; return "<tr><td><b>" + esc(s.name) + '</b> <span class="faint mono">' + s.id + "</span></td><td>" + esc(s.domain) + "</td><td>" + s.currency + '</td><td class="r num">' + fmt(n) + '</td><td><span class="status ' + s.status + '">' + s.status + "</span></td></tr>"; }).join("") + "</table>";
-    var store0 = A.stores[0].id, conns = A.connectors.filter(function (c) { return c.store === store0; });
-    var RANK = { dead: 0, retry: 1, queued: 2, running: 3, done: 4, dropped: 5 };
-    var jobsAll = D.service.jobs.filter(function (j) { return j.tenant === tid; }).sort(function (a, b) { return RANK[a.status] - RANK[b.status] || b.attempts - a.attempts || b.id - a.id; });
-    var connHtml = '<div class="conn">' + conns.map(function (c) {
-      var j = jobsAll.filter(function (x) { return x.store === c.store && x.what === c.kind; })[0];
-      var dead = j && j.status === "dead" && !T.jobs[j.id];
-      return '<div><h4><span class="dot" style="background:' + (dead ? "var(--coral)" : "var(--mint)") + '"></span>' + esc(c.label) + "</h4><p>" + c.signals.join(" · ") + '</p><p class="mono" style="font-size:10.5px">' + c.env.join(", ") + "</p><p>" + (dead ? '<span style="color:var(--coral)">sync failing: ' + esc(j.error) + "</span>" : "last sync " + esc(c.last_sync || "—") + (c.rows ? " · " + c.rows + " rows" : "")) + "</p></div>";
-    }).join("") + "</div>";
-    var roles = ["owner", "analyst", "viewer", "operator"];
-    var matrix = '<table class="matrix"><tr><th>Action</th>' + roles.map(function (r) { return "<th>" + r + "</th>"; }).join("") + "</tr>" + Object.keys(D.permissions).map(function (a) { return '<tr><td class="mono" style="font-size:12px">' + a + "</td>" + roles.map(function (r) { return "<td>" + (D.permissions[a].indexOf(r) >= 0 ? '<span style="color:var(--mint)">●</span>' : '<span class="faint">·</span>') + "</td>"; }).join("") + "</tr>"; }).join("") + "</table>";
-    var members = '<table><tr><th>Member</th><th>Role</th></tr>' + A.members.map(function (m) { return "<tr><td><b>" + esc(m.name) + '</b><br><span class="faint" style="font-size:11.5px">' + esc(m.title) + '</span></td><td><span class="pill' + (m.role === "owner" ? " amber" : m.role === "operator" ? " sky" : "") + '">' + m.role + "</span></td></tr>"; }).join("") + "</table>";
-    var jobs = '<table><tr><th>#</th><th>Job</th><th>Store</th><th class="r">Tries</th><th>Status</th><th></th></tr>' + jobsAll.slice(0, 14).map(function (j) {
-      var fixed = T.jobs[j.id], st = fixed ? "done" : j.status;
-      return '<tr><td class="num faint">' + j.id + '</td><td class="mono" style="font-size:12px">' + j.kind + (j.what ? ":" + j.what : "") + (j.error && !fixed ? '<br><span style="color:var(--coral);font-family:var(--sans)">' + esc(j.error) + "</span>" : "") + '</td><td class="mono faint" style="font-size:12px">' + (j.store || "—") + '</td><td class="r num">' + j.attempts + (fixed ? "+1" : "") + '</td><td><span class="status ' + st + '">' + st + "</span></td><td>" + (st === "dead" ? '<button class="btn" data-retry="' + j.id + '"' + (can("job.retry") ? "" : " disabled") + ">Retry</button>" : "") + "</td></tr>";
-    }).join("") + "</table>";
-    var svcAudit = D.service.audit.filter(function (a) { return (a.target || "").indexOf(tid) === 0 || A.stores.some(function (s) { return (a.target || "") === "store:" + s.id; }) || (a.target || "").indexOf("job:") === 0 && jobsAll.some(function (j) { return "job:" + j.id === a.target; }); });
-    var rows = T.audit.concat(svcAudit).slice(0, 16);
-    var auditHtml = '<table class="audit"><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Hash</th></tr>' + rows.map(function (a) { return "<tr><td class=\"num faint\" style=\"font-size:11.5px;white-space:nowrap\">" + a.at + "</td><td>" + esc((D.users[a.actor] || { name: a.actor }).name) + (a.role ? ' <span class="faint">(' + a.role + ")</span>" : "") + '</td><td class="mono" style="font-size:12px;color:' + (/blocked|reject|dead/.test(a.action) ? "var(--coral)" : "var(--ink)") + '">' + a.action + (a.detail && a.detail.reasons ? '<br><span class="note" style="font-family:var(--sans)">' + esc(a.detail.reasons[0]) + "</span>" : "") + '</td><td class="mono faint" style="font-size:11.5px">' + esc(a.target || "") + '</td><td class="hash">' + (a.local ? "this session" : a.hash) + "</td></tr>"; }).join("") + "</table>";
-    return head("06 · Tenant admin", t.tenant.name + " · " + t.tenant.plan + " plan", "Each tenant has its own stores, connectors, config versions, members and roles. Every call is scoped to one tenant; the platform operator has support access and can't approve. Jobs retry with backoff and land in an error queue when they can't succeed.") +
-      '<div class="grid2" style="grid-template-columns:1.4fr 1fr"><div style="display:flex;flex-direction:column;gap:16px"><div class="card"><h2>Stores</h2>' + stores + '</div><div class="card"><h2>Connectors <span>' + esc(A.stores[0].name) + "</span></h2>" + connHtml + '</div><div class="card"><h2>Onboard a new store <span>the same checks the API runs</span></h2>' + wizard() + '</div></div><div style="display:flex;flex-direction:column;gap:16px"><div class="card"><h2>Jobs <span>retries, error queue</span></h2>' + jobs + '</div><div class="card"><h2>Audit trail <span>hash chain ' + (D.service.chain.ok ? '<b style="color:var(--mint)">intact</b>' : '<b style="color:var(--coral)">broken</b>') + "</span></h2>" + auditHtml + '</div><div class="card"><h2>Members</h2>' + members + '</div><div class="card"><h2>Who may do what</h2>' + matrix + "</div></div></div>";
-  }
-
-  var OB = D.service.onboarding_steps;
-  function wizard() {
-    var w = S.ob[S.tid] = S.ob[S.tid] || { done: [], err: "", notes: [] };
-    var next = OB.filter(function (s) { return w.done.indexOf(s.id) < 0; })[0];
-    var steps = '<div class="wsteps">' + OB.map(function (s, i) { var d = w.done.indexOf(s.id) >= 0, c = next && next.id === s.id; return '<div class="' + (d ? "done" : c ? "cur" : "") + '"><i>' + (d ? "✓" : i + 1) + "</i>" + s.title + "</div>"; }).join("") + "</div>";
-    var f = "";
-    if (!next) f = '<div class="callout">Store is live. The first resolution is queued; it appears under Stores once its orders arrive.</div>';
-    else {
-      f = '<div class="kicker">Step ' + (OB.indexOf(next) + 1) + " of " + OB.length + '</div><h3 style="font:500 19px var(--serif);margin:0 0 4px">' + next.title + '</h3><p class="note" style="margin:0">Needs: ' + esc(next.needs) + "</p>";
-      var F = {
-        store: '<label>Store name</label><input id="f_name" value="' + esc(D.tenants[S.tid].tenant.name.split(" ")[0]) + ' Canada"><label>Domain</label><input id="f_domain" value="example.ca"><label>Currency</label><select id="f_cur"><option>CAD</option><option>USD</option><option>EUR</option><option>GBP</option><option>AUD</option><option>JPY</option></select>',
-        shopify: '<label>Shop</label><input id="f_shop" value="my-store.myshopify.com"><label>Scopes granted</label><div class="checks"><label><input type="checkbox" id="s1" checked>read_orders</label><label><input type="checkbox" id="s2">read_discounts</label><label><input type="checkbox" id="s3" checked>read_customers</label></div>',
-        pixel: '<p class="note">Add the snippet to theme.liquid. Arbiter sets its cookie server-side from your domain, so Safari keeps it for 400 days.</p><div class="diff">&lt;script async src="https://ingest.example/a.js" data-key="ARBITER_INGEST_KEY"&gt;&lt;/script&gt;</div>',
-        ad_platforms: '<div class="checks"><label><input type="checkbox" id="p_meta" checked>Meta (CAPI test event)</label><label><input type="checkbox" id="p_google" checked>Google Ads</label><label><input type="checkbox" id="p_reddit">Reddit Ads</label></div>',
-        klaviyo: '<div class="checks"><label><input type="checkbox" id="k_skip">Skip for now</label></div>',
-        survey: '<label>Survey provider</label><select id="f_prov"><option value="">Choose…</option><option value="fairing">Fairing</option><option value="knocommerce">KnoCommerce</option></select>',
-        codes: '<p class="note">One code per line: CODE, owner, affiliate or creator.</p><textarea id="f_codes" rows="4" style="width:100%;max-width:420px;background:var(--bg2);border:1px solid var(--line2);border-radius:7px;padding:8px;font:12px var(--mono);color:var(--ink)">MAYA20, Maya Lin, creator\nSKINLAB10, SkinLab Reviews, affiliate</textarea>',
-        backfill: '<p class="note">Queues one job per connected connector for the last 90 days, each with an idempotency key, retried with backoff.</p>',
-        first_report: '<p class="note">Runs once every backfill job is done.</p>'
-      }[next.id];
-      f += F + '<div style="margin-top:14px;display:flex;gap:8px"><button class="btn go" data-obstep="' + next.id + '"' + (can("store.onboard") ? "" : " disabled") + ">" + (next.id === "first_report" ? "Go live" : "Run check") + "</button></div>" + (w.err ? '<div class="err">✕ ' + esc(w.err) + "</div>" : "") + (!can("store.onboard") ? '<p class="note">' + esc(D.users[S.user].name) + " (" + role() + ") can't onboard stores.</p>" : "");
+    function detail(c, r) {
+      var how = {}, n = 0;
+      T.res.forEach(function (x) { if (x.credit[c]) { how[x.rule] = (how[x.rule] || 0) + 1; n++; } });
+      return '<div class="two"><div>' + (r ? "<h3>" + esc(r.label) + '</h3><dl class="facts" style="margin-top:6px"><dt>Counts</dt><dd>' + esc(r.window) + "</dd><dt>Match an order</dt><dd>" + num(r.matched) + "</dd><dt>Match no order</dt><dd>" + num(r.modelled) + "</dd><dt>Also claimed by others</dt><dd>" + num(r.shared) + "</dd></dl>" : "<h3>No platform reports this channel</h3>") +
+        '</div><div><h3>Why Arbiter credits ' + plural(n, "order") + '</h3><dl class="facts" style="margin-top:6px">' + Object.keys(how).sort(function (a, b) { return how[b] - how[a]; }).map(function (k) { return "<dt>" + RULE[k] + "</dt><dd>" + num(how[k]) + "</dd>"; }).join("") + '</dl><button type="button" class="link" style="margin-top:8px" data-act="show" data-arg="' + c + '">Open these orders</button></div></div>';
     }
-    f += w.notes.length ? '<div style="margin-top:14px">' + w.notes.map(function (n) { return '<div class="note">✓ ' + esc(n) + "</div>"; }).join("") + "</div>" : "";
-    return '<div class="wizard">' + steps + '<div class="wform">' + f + "</div></div>";
+    var lc = t.last_click, m = [["Last click", lc.accuracy, lc.misallocated], ["Arbiter, default rules", T.v1.accuracy, T.v1.misallocated]].concat(T.cfg.version > 1 ? [["Arbiter, rules v" + T.cfg.version, T.truth.accuracy, T.truth.misallocated]] : []);
+    var total = 0; CH.forEach(function (c) { total += claim[c]; });
+    return '<div class="head"><h1>Ledger</h1><span class="mute">' + day(21) + " to " + day(90.9) + " 2026, 1 in 20 orders</span><span class=\"gap\"></span>" + seg("Show", "unit", [["orders", "Orders"], ["revenue", "Revenue"]], S.unit) + "</div>" +
+      '<table class="ledger"><thead><tr><th>Channel</th><th class="r">Platforms claim</th><th class="r">Evidence supports</th><th class="chart"><span class="vh">Comparison</span></th><th class="r">Claimed over</th><th class="r hide-s">Geo test</th></tr></thead><tbody>' + body +
+      '<tr class="total"><td>All orders</td><td class="r bad">' + f(total) + '</td><td class="r big">' + f(all) + '</td><td class="chart"></td><td class="r bad">' + num(total / all, 1) + '×</td><td class="hide-s"></td></tr></tbody></table>' +
+      '<div class="key" style="margin-top:14px"><span><i class="b-claim"></i>Claimed</span><span><i class="b-cred"></i>Supported</span><span><i class="b-test"></i>Geo test range</span><label><input type="checkbox" id="actual" data-chg="actual"' + (S.actual ? " checked" : "") + '>Actual cause <i class="b-real"></i></label></div>' +
+      '<section class="sec" style="max-width:720px"><h2>Accuracy on known causes</h2><table><thead><tr><th>Method</th><th class="r">Orders credited right</th><th class="r">Credit in the wrong channel</th></tr></thead><tbody>' + m.map(function (x, i) { var b = i === m.length - 1 ? "font-weight:700" : ""; return '<tr style="' + b + '"><td>' + x[0] + '</td><td class="r">' + num(x[1], 1) + '%</td><td class="r">' + num(x[2], 1) + "%</td></tr>"; }).join("") + "</tbody></table></section>";
+  }
+
+  /* ------------------------------------------------------------ orders */
+  function matches(o, r) {
+    var f = S.f, q = f.q.trim().toLowerCase();
+    return (!q || o.id.toLowerCase().indexOf(q) >= 0 || (o.code || "").toLowerCase().indexOf(q) >= 0) && (!f.rule || r.rule === f.rule) && (!f.ch || r.credit[f.ch]);
+  }
+  function creditText(c) { return Object.keys(c).sort(function (a, b) { return c[b] - c[a]; }).map(function (k) { return LBL[k] + (c[k] < 1 ? " " + Math.round(c[k] * 100) + "%" : ""); }).join(", "); }
+  function firstOrder(T) {
+    var O = T.t.orders;
+    for (var i = 0; i < O.length; i++) { var o = O[i]; if (!o.code && !o.survey && o.cl.length >= 2 && o.ev.length >= 3 && o.ev.some(function (e) { return !e.dev && e.k === "click" && e.conf > 0.9; })) return o.id; }
+    return O[0].id;
+  }
+  function vOrders() {
+    var T = cur(), O = T.t.orders, list = [], i;
+    O.forEach(function (o, k) { if (matches(o, T.res[k])) list.push(k); });
+    if (S.id && orderOf(S.id) < 0) return missing("No order " + S.id + " at " + T.t.tenant.name, "orders", "All orders");
+    var id = S.id || (list.length && !S.f.q && !S.f.rule && !S.f.ch ? firstOrder(T) : list.length ? O[list[0]].id : "");
+    i = orderOf(id);
+    var opt = function (v, l, s) { return '<option value="' + v + '"' + (s === v ? " selected" : "") + ">" + l + "</option>"; };
+    var left = '<div class="list"><h1 style="margin-bottom:14px">Orders</h1><div class="filters"><input type="search" id="oq" data-inp="q" placeholder="Order or code" aria-label="Order or code" value="' + esc(S.f.q) + '"><select id="orule" data-chg="rule" aria-label="Decided by">' + opt("", "Any reason", S.f.rule) + ["code", "survey", "click", "view", "baseline", "ruling", "precedent"].map(function (r) { return opt(r, RULE[r], S.f.rule); }).join("") +
+      '</select><select id="och" data-chg="ch" aria-label="Credited to">' + opt("", "Any channel", S.f.ch) + CH.map(function (c) { return opt(c, LBL[c], S.f.ch); }).join("") + '</select></div><p class="mute" style="margin-top:10px">' + plural(list.length, "order") + '</p><div class="rows">' +
+      list.slice(0, 200).map(function (k) { var o = O[k]; return '<a class="item" id="o-' + o.id + '" href="' + url("orders/" + o.id) + '"' + (o.id === id ? ' aria-current="true"' : "") + '><span class="id">' + o.id + '</span><span>' + usd(o.usd) + "</span><small>" + esc(LBL[P.top(T.res[k].credit)]) + "</small><small>" + day(o.t) + "</small></a>"; }).join("") +
+      (list.length > 200 ? '<p class="mute" style="padding:10px">First 200 shown. Search to narrow.</p>' : "") + (list.length ? "" : '<p class="empty">No order matches.</p>') + "</div></div>";
+    return '<div class="split ' + (S.id ? "has" : "none") + '">' + left + '<article class="file">' + (i >= 0 ? orderFile(O[i], T.res[i]) : '<p class="empty">No order to show.</p>') + "</article></div>";
+  }
+  function orderFile(o, r) {
+    var T = cur(), store = T.t.admin.stores.filter(function (s) { return s.id === o.store; })[0], open = T.cases.filter(function (c) { return c.order === o.id; })[0];
+    return '<a class="btn back" href="' + url("orders") + '">All orders</a><div class="verdict"><h1><mark>' + esc(creditText(r.credit)) + '</mark></h1><span class="gap"></span>' + (open ? '<a class="btn" href="' + url("cases/" + open.id) + '">Case ' + open.id + "</a>" : btn("Dispute", "dispute", o.id, "", denied("case.open"))) + "</div>" +
+      '<p><span class="id">' + o.id + "</span>, " + esc(store.name) + ", " + day(o.t) + ", " + o.cur + " " + num(o.value, 2) + ", " + (o.existing ? "returning" : "new") + " buyer</p>" + (S.disputing === o.id ? disputeForm(o, r) : "") +
+      '<section class="sec"><div class="head"><h2>Path to the order</h2><span class="gap"></span><label class="mute" for="thr">Link needed</label><input type="range" id="thr" data-inp="thr" min="0.5" max="0.99" step="0.01" value="' + (S.thr || T.cfg.identity_threshold) + '" style="width:130px"><b style="width:36px">' + num(S.thr || T.cfg.identity_threshold, 2) + "</b></div>" + path(o, r) + preview(o, r) + "</section>" +
+      '<section class="sec"><h2>Decision</h2><ol class="steps">' + r.steps.map(function (s) { return '<li class="' + (s.out === "won" ? "won" : s.out === "not reached" || s.out === "absent" ? "off" : "") + '"><span>' + RULE[s.rule] + "</span><span>" + OUT[s.out] + "</span><span>" + esc(say(s.why)) + "</span></li>"; }).join("") + "</ol></section>" +
+      '<section class="sec two"><div><h2>Buyer</h2><dl class="facts" style="margin-top:8px"><dt>Said</dt><dd>' + (o.survey ? esc(o.survey.a === "Other" ? '"' + o.survey.text + '"' : o.survey.a) : "No answer") + "</dd><dt>Code</dt><dd>" + (o.code ? esc(o.code) + ", " + esc(o.code_owner) : "None") + '</dd></dl></div><div><h2>Claimed by</h2><p style="margin-top:8px">' + (o.cl.length ? o.cl.map(function (p) { return esc(D.platforms[p].label); }).join(", ") : "Nobody") + "</p></div></section>";
+  }
+  function preview(o, r) {
+    var T = cur();
+    if (!S.thr || Math.abs(S.thr - T.cfg.identity_threshold) < 0.005) return "";
+    var c = copy(T.cfg); c.identity_threshold = S.thr;
+    var x = E.resolve(o, c), a = creditText(x.credit), la = T.t.link_audit;
+    return '<p style="margin-top:8px">At ' + num(S.thr, 2) + " this order goes to <b>" + esc(a) + "</b>" + (a === creditText(r.credit) ? ", as today." : ".") + (S.thr <= 0.55 ? " Links this weak join the same person " + Math.round(la.precision * 100) + "% of the time." : "") + "</p>";
+  }
+  /* Every device the order reaches is a lane; its label says how it was linked and how surely. */
+  /* The engine's reasons carry ids; the page shows names. */
+  function say(why) {
+    var t = why.replace(/^last click: (\S+) \((\w+), ([\d.]+)h before the order, identity ([\d.]+)\)/, function (m, s, c, h, i) { return (SRC[s] || s) + (s === "utm" || s === "ref" ? " to " + LBL[c] : "") + ", " + before(h / 24) + " before, link " + num(i, 2); })
+      .replace(/read as (\w+)/, function (m, c) { return "read as " + (LBL[c] || c); }).replace(/^claimed by ([^;]+)/, function (m, l) { return "claimed by " + l.split(", ").map(function (p) { return D.platforms[p] ? D.platforms[p].label : p; }).join(", "); });
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+  function names(t) { t = t.replace(/\b(meta|google|reddit|affiliate|creator|email|organic|wom)\b/g, function (c) { return LBL[c].replace(/ (Ads|\(.*\)|& .*)$/, ""); }); return t.charAt(0).toUpperCase() + t.slice(1); }
+  function lanes(o) {
+    var root = "ord_" + o.id, conf = {}, via = {}, owner = {};
+    o.g.n.forEach(function (n) { conf[n[0]] = n[1]; });
+    var best = {}; best[root] = 1; var todo = [root];
+    while (todo.length) { var n = todo.shift(); o.g.e.forEach(function (e) { [[e[0], e[1]], [e[1], e[0]]].forEach(function (x) { if (x[0] === n && best[n] * e[3] > (best[x[1]] || 0) + 1e-9) { best[x[1]] = best[n] * e[3]; via[x[1]] = [n, e[2]]; todo.push(x[1]); } }); }); }
+    var mail = o.g.e.filter(function (e) { return e[0] === root || e[1] === root; }).map(function (e) { return e[0] === root ? e[1] : e[0]; })[0];
+    o.g.e.forEach(function (e) { [[e[0], e[1]], [e[1], e[0]]].forEach(function (x) { if (x[0].indexOf("em_") === 0 && x[0] !== mail && x[1].indexOf("ck_") === 0 && D.edge_kinds[e[2]] === "checkout") owner[x[1]] = 1; }); });
+    var out = o.g.n.filter(function (n) { return n[0].indexOf("ck_") === 0; }).map(function (n) {
+      var k = D.edge_kinds[via[n[0]] ? via[n[0]][1] : 0], main = o.ev.some(function (e) { return e.ck === n[0] && e.dev; });
+      return { id: n[0], conf: n[1], how: { checkout: "checked out here", "logged-in session": "logged in here", "email click (Klaviyo _kx)": "opened an email here", "IP + user agent (probabilistic)": "same network" }[k] || k, main: main, other: owner[n[0]] && k.indexOf("IP") === 0, ev: o.ev.filter(function (e) { return e.ck === n[0]; }) };
+    });
+    return out.sort(function (a, b) { return b.conf - a.conf || (a.id < b.id ? -1 : 1); });
+  }
+  function winner(o, r) {
+    if (["click", "view", "precedent"].indexOf(r.rule) < 0) return null;
+    var c = P.top(r.credit), T = cur(), k = r.rule === "view" ? "view" : "click";
+    return o.ev.filter(function (e) { return e.k === k && e.ch === c && e.conf >= T.cfg.identity_threshold && !(k === "click" && e.brand && T.cfg.brand_is_navigation); }).sort(E.byAge)[0] || null;
+  }
+  function path(o, r) { var L = lanes(o); S.draw.push(function () { drawPath(o, r, L); }); return '<div id="path" style="min-height:' + (L.length * 62 + 34) + 'px"></div>'; }
+  function drawPath(o, r, L) {
+    var el = $("#path"), W = el.clientWidth; if (!W) return;
+    var side = W < 620 ? 0 : 168, H = L.length * (side ? 56 : 88) + 30, thr = S.thr || cur().cfg.identity_threshold, win = winner(o, r), rowH = side ? 56 : 88;
+    var x0 = side + 10, x1 = W - 26, X = function (a) { return x1 - 24 - (x1 - 24 - x0) * Math.log(1 + a * 24) / Math.log(1 + 24 * 30); };
+    var s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Touches by device before the order">';
+    [[30, "30 days"], [7, "7 days"], [1, "1 day"], [1 / 12, "2 h"]].forEach(function (g) { s += '<line x1="' + X(g[0]) + '" x2="' + X(g[0]) + '" y1="0" y2="' + (H - 22) + '" stroke="#d5d9df"/><text x="' + X(g[0]) + '" y="' + (H - 6) + '" text-anchor="' + (g[0] === 30 ? "start" : "middle") + '">' + g[1] + "</text>"; });
+    s += '<line x1="' + x1 + '" x2="' + x1 + '" y1="0" y2="' + (H - 22) + '" stroke="#14161a" stroke-width="2"/><text class="b" x="' + (x1 + 8) + '" y="' + (H - 6) + '" text-anchor="end">Order</text>';
+    L.forEach(function (l, i) {
+      var y = i * rowH + (side ? 28 : 62), ok = l.conf >= thr, ty = side ? y - 3 : y - 48;
+      s += '<g><text class="b" x="0" y="' + ty + '">' + (l.main ? "Checkout device" : l.other ? "Another buyer's device" : "Other device") + '</text><text x="0" y="' + (ty + 15) + '" ' + (ok ? "" : 'style="fill:#b3201a"') + ">" + num(l.conf, 2) + " " + (ok ? l.how : "too weak, " + l.how) + "</text>" +
+        '<line x1="' + x0 + '" x2="' + x1 + '" y1="' + y + '" y2="' + y + '" stroke="#14161a" stroke-width="1.5"' + (ok ? "" : ' stroke-dasharray="3 4"') + "/>";
+      var last = -99, up = true;
+      l.ev.forEach(function (e) {
+        var x = X(e.age), w = win && e.id === win.id, name = (e.brand ? "Brand search" : e.flow ? "Reminder email" : e.k === "session" ? (e.src === "direct" ? "Direct visit" : "Organic visit") : e.k === "view" ? LBL[e.ch].split(" ")[0] + " view" : e.partner || LBL[e.ch].split(" ")[0] + (e.ch === "email" ? "" : " click"));
+        up = x - last < 96 ? !up : true; last = x;
+        s += "<g><title>" + esc((SRC[e.src] || e.src) + ", " + LBL[e.ch] + (e.camp ? ", " + e.camp : "") + ", " + before(e.age) + " before") + "</title>" +
+          (e.k === "session" ? '<rect x="' + (x - 4) + '" y="' + (y - 4) + '" width="8" height="8" fill="#14161a"/>' : '<circle cx="' + x + '" cy="' + y + '" r="' + (w ? 9 : 6) + '" fill="' + (w ? "#ffd21f" : e.k === "view" ? "#fff" : "#14161a") + '" stroke="#14161a" stroke-width="2"/>') +
+          '<text x="' + Math.min(Math.max(x, x0 + 30), W - 40) + '" y="' + (up ? y - 13 : y + 22) + '" text-anchor="middle" class="' + (w ? "b" : "ink") + '">' + esc(name) + "</text></g>";
+      });
+      s += "</g>";
+    });
+    el.style.minHeight = ""; el.innerHTML = s + "</svg>";
+    if (!o.ev.length) el.insertAdjacentHTML("beforeend", '<p class="mute">No click, view or visit was recorded.</p>');
+  }
+  function disputeForm(o, r) {
+    var opts = cur().t.tenant.partners.map(function (p) { return ['p:' + p.code, p.owner]; }).concat(CH.filter(function (c) { return !(r.credit[c] >= 1); }).map(function (c) { return ["c:" + c, LBL[c]]; }));
+    return '<form data-form="dispute" data-arg="' + o.id + '" style="background:var(--tray);padding:16px;margin-top:16px"><div class="two"><div class="field"><label class="lab" for="dwho">Credit should go to</label><select id="dwho">' + opts.map(function (x) { return '<option value="' + esc(x[0]) + '">' + esc(x[1]) + "</option>"; }).join("") + '</select></div><div class="field"><label class="lab" for="dnote">Note</label><input type="text" id="dnote" maxlength="500"></div></div><button class="btn go">Open case</button> ' + btn("Cancel", "nodispute") + "</form>";
+  }
+
+  /* ------------------------------------------------------------ cases */
+  function vCases() {
+    var T = cur(), open = T.cases.filter(function (c) { return c.status === "open"; }), ruled = T.cases.filter(function (c) { return c.status !== "open"; }), list = S.f.stage === "open" ? open : ruled;
+    if (S.id === "statement") return statementView();
+    var c = T.cases.filter(function (x) { return x.id === S.id; })[0];
+    if (S.id && !c) return missing("No case " + S.id + " at " + T.t.tenant.name, "cases", "All cases");
+    c = c || list[0];
+    var left = '<div class="list"><div class="head" style="margin-bottom:14px"><h1>Cases</h1><span class="gap"></span><a class="btn" href="' + url("cases/statement") + '">Check a statement</a></div>' + seg("Cases", "stage", [["open", "Open " + open.length], ["ruled", "Ruled " + ruled.length]], S.f.stage) + '<div class="rows">' +
+      list.map(function (x) { var o = T.t.orders[orderOf(x.order)]; return '<a class="item" id="c-' + x.id + '" href="' + url("cases/" + x.id) + '"' + (c && x.id === c.id ? ' aria-current="true"' : "") + "><b>" + esc(name(x)) + "</b><span>" + usd(o.usd) + '</span><small class="id">' + x.order + "</small><small>" + x.id + "</small></a>"; }).join("") + (list.length ? "" : '<p class="empty">' + (S.f.stage === "open" ? "No open cases." : "Nothing ruled yet.") + "</p>") + "</div></div>";
+    return '<div class="split ' + (S.id ? "has" : "none") + '">' + left + '<article class="file">' + (c ? caseFile(c) : "") + "</article></div>";
+  }
+  function name(c) { return c.by.replace(/ \(.*\)/, "") + (c.partner ? "" : ", " + LBL[c.ch].replace(" Ads", "")); }
+  function bestFor(c) { var T = cur(); return T.best[c.id] || (T.best[c.id] = P.best(T.t, T.cfg, T.t.orders[orderOf(c.order)], c.ch, c.partner)); }
+  function caseFile(c) {
+    var T = cur(), i = orderOf(c.order), o = T.t.orders[i], r = T.res[i], st = P.standing(o, T.cfg, c.ch, c.partner), has = r.credit[c.ch] >= 1;
+    var head = '<a class="btn back" href="' + url("cases") + '">All cases</a><h1>' + esc(name(c)) + " wants " + c.order + '</h1><p style="margin-top:4px">' + usd(o.usd) + (c.partner ? ", " + "$" + num(o.usd * P.COMMISSION, 2) + " commission" : "") + ", opened " + new Date(c.opened + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }) + '. <a href="' + url("orders/" + c.order) + '">Open the order</a></p>' + (c.note ? '<p class="mute" style="margin-top:8px">"' + esc(c.note) + '"</p>' : "");
+    var win = r.steps.filter(function (s) { return s.out === "won"; })[0];
+    var sides = '<section class="sec two"><div><h2>For ' + esc(c.partner || LBL[c.ch]) + "</h2><ul style=\"margin-top:6px\">" + (st.length ? st.map(function (s) { return '<li class="' + (s.ok ? "" : "bad") + '">' + esc(s.text.charAt(0).toUpperCase() + s.text.slice(1)) + "</li>"; }).join("") : '<li class="mute">No evidence on this order</li>') + "</ul></div><div><h2>Credited to " + esc(creditText(r.credit)) + '</h2><p style="margin-top:6px">' + esc(say(win.why)) + "</p></div></section>";
+    var pic = '<section class="sec">' + path(o, r) + "</section>";
+    return head + sides + pic + (c.status === "open" ? rulingForm(c, o, has) : ruledBox(c));
+  }
+  function ruledBox(c) {
+    var text = { keep: "Today's credit stands", order: "This order moved to " + LBL[c.ch], precedent: "Precedent set" }[c.outcome];
+    return '<section class="sec"><div class="head"><h2>' + text + "</h2><span class=\"gap\"></span>" + btn("Withdraw ruling", "withdraw", c.id, "", denied("case.rule")) + '</div><dl class="facts">' + (c.precedent ? "<dt>Rule</dt><dd>" + esc(names(E.describe(c.precedent))) + "</dd><dt>Orders moved</dt><dd>" + c.moved + "</dd>" : "") + "<dt>Reason</dt><dd>" + esc(c.reason) + "</dd><dt>Ruled by</dt><dd>" + esc(who(c.ruled_by)) + "</dd></dl></section>";
+  }
+  function rulingForm(c, o, has) {
+    var T = cur(), ok = P.canRule(o, T.cfg, c.ch, c.partner), b = bestFor(c), bad = stale(), no = denied("case.rule");
+    var pick = S.pick && S.pick.c === c.id ? S.pick.v : has ? "keep" : b.pick !== null ? "p" + b.pick : "keep";
+    var opt = function (v, title, text, off) { return '<label class="choice' + (pick === v ? " on" : "") + (off ? " no" : "") + '"><input type="radio" name="ruling" id="r-' + v + '" value="' + v + '" data-chg="pick"' + (pick === v ? " checked" : "") + (off || no ? " disabled" : "") + "><div><b>" + title + "</b>" + text + "</div></label>"; };
+    var pre = b.rows.map(function (p, i) {
+      var x = p.replay, v = x.buyers, frozen = bad[p.credit] || bad[p.over.ch], n = v["new"] + v.old + v.other, bars = "";
+      ["new", "old", "other"].forEach(function (k) { for (var j = 0; j < v[k]; j++) bars += '<i class="' + (k === "old" ? "old" : k === "other" ? "oth" : "") + '"></i>'; });
+      return opt("p" + i, esc(names(p.text)), "Moves " + plural(x.moved.length, "past order") + ", " + usd(x.usd) + (x.ok ? ". Survey match " + num(x.before.agreement, 1) + "% to " + num(x.after.agreement, 1) + "%" : "") +
+        (n ? '<div class="votes" role="img" aria-label="' + v["new"] + " of " + n + " surveyed buyers named " + LBL[p.credit] + '">' + bars + "</div>" + v["new"] + " of " + n + " buyers in this situation named " + LBL[p.credit] : "") +
+        (frozen ? '<div class="bad">Its data stopped arriving</div>' : x.ok ? "" : '<div class="bad">' + esc(x.reasons[0].charAt(0).toUpperCase() + x.reasons[0].slice(1)) + "</div>"), !x.ok || frozen);
+    }).join("");
+    var i = orderOf(c.order);
+    return '<section class="sec"><h2>Ruling</h2><form data-form="rule" data-arg="' + c.id + '"><fieldset style="border:0;margin:8px 0 16px;padding:0"><legend class="vh">Ruling</legend>' +
+      opt("keep", has ? "Close, the rules already credit " + esc(LBL[c.ch]) : "Keep " + esc(creditText(T.res[i].credit)), "") + (has ? "" : opt("order", "Move this order only", ok.ok ? "" : '<span class="bad">' + esc(ok.why.charAt(0).toUpperCase() + ok.why.slice(1)) + "</span>", !ok.ok) + pre) +
+      '</fieldset><div class="field"><label class="lab" for="reason">Reason</label><textarea id="reason" data-inp="reason" rows="2" maxlength="500"' + (no ? " disabled" : "") + ">" + esc(S.reason || "") + '</textarea></div><button class="btn go" id="dorule"' + (no ? ' disabled title="' + esc(no) + '"' : "") + ">" + (pick.charAt(0) === "p" ? "Set precedent" : pick === "order" ? "Move order" : "Keep credit") + "</button>" + (no ? ' <span class="mute">' + esc(no) + "</span>" : "") + "</form></section>";
+  }
+  function statementView() {
+    var T = cur(), ps = T.t.tenant.partners, st = T.st, sel = S.partner && ps.some(function (p) { return p.code === S.partner; }) ? S.partner : ps.filter(function (p) { return p.channel === "affiliate"; })[0].code;
+    var L = { contested: "Contested", answered: "Buyer named someone else", unsupported: "No evidence", credited: "Already credited", unknown: "Not in the ledger", duplicate: "Duplicate" }, order = Object.keys(L);
+    var out = "";
+    if (st) {
+      var openFor = function (r) { return T.cases.some(function (c) { return c.order === r.order && c.status === "open" && c.partner === st.partner; }); }, fresh = st.rows.filter(function (r) { return r.status === "contested" && !openFor(r); }).length;
+      out = '<section class="sec"><div class="head"><h2>' + plural(st.rows.length, "line") + ", $" + num(st.commission, 2) + ' commission due</h2><span class="gap"></span>' + btn("Download CSV", "stcsv") + btn(fresh ? "Open " + plural(fresh, "case") : "No new cases", "stopen", "", "go", fresh ? denied("case.open") : "Every contested line has a case") + '</div><div class="scroll"><table><thead><tr><th>Order</th><th>Result</th><th>Why</th><th class="r">Order value</th></tr></thead><tbody>' +
+        st.rows.slice().sort(function (a, b) { return order.indexOf(a.status) - order.indexOf(b.status); }).slice(0, 300).map(function (r) { return '<tr><td class="id">' + (r.usd ? '<a href="' + url("orders/" + r.order) + '">' + esc(r.order) + "</a>" : esc(r.order)) + '</td><td class="' + (r.status === "contested" ? "" : "mute") + '">' + (r.status === "contested" ? "<b>Contested</b>" : L[r.status]) + "</td><td>" + esc(names(r.why)) + '</td><td class="r">' + (r.usd ? usd(r.usd) : "") + "</td></tr>"; }).join("") + "</tbody></table></div></section>";
+    }
+    return '<div class="head"><h1>Partner statement</h1><span class="gap"></span><a class="btn" href="' + url("cases") + '">All cases</a></div><form data-form="statement" style="max-width:640px">' + (S.err ? '<p class="note" role="alert">' + esc(S.err) + "</p>" : "") + '<div class="field"><label class="lab" for="partner">Partner</label><select id="partner" data-chg="partner">' + ps.map(function (p) { return '<option value="' + p.code + '"' + (p.code === sel ? " selected" : "") + ">" + esc(p.owner) + ", " + p.code + "</option>"; }).join("") +
+      '</select></div><div class="field"><label class="lab" for="lines">Orders they claim, one per line or CSV</label><textarea id="lines" data-inp="lines" rows="7" class="id">' + esc(S.lines == null || S.linesFor !== S.tid + sel ? sample(sel) : S.lines) + '</textarea></div><button class="btn' + (st ? "" : " go") + '">Check</button></form>' + out;
+  }
+  function sample(code) {
+    var T = cur(), p = T.t.tenant.partners.filter(function (x) { return x.code === code; })[0], ids = [], k = {};
+    T.t.orders.forEach(function (o, i) {
+      var link = o.ev.some(function (e) { return e.partner === code; }), kind = o.code === code ? "code" : link && T.res[i].credit[p.channel] ? "link" : link ? "lost" : null;
+      if (kind && (k[kind] = (k[kind] || 0) + 1) <= 6) ids.push(o.id + "," + num(o.value, 2).replace(",", ""));
+    });
+    var none = T.t.orders.filter(function (o) { return !o.code && !o.ev.length; }).slice(0, 2).map(function (o) { return o.id + "," + o.value; });
+    return "order,amount\n" + ids.concat(none, [ids[0], "WEB-88231,59.00"]).filter(Boolean).join("\n");
+  }
+
+  /* ------------------------------------------------------------ rules */
+  var SET = { leaked_codes: "Leaked codes", brand_is_navigation: "Ignore branded search clicks", email_flow_defers: "Earlier click outranks reminder emails", baseline_split: "Unexplained orders go to", identity_threshold: "Device link needed", claims_as_evidence: "Platform claims used as evidence", lookback_days: "Days to look back", view_weight: "Credit for an ad view", "view_weight.meta": "Credit for a Meta view", "view_weight.reddit": "Credit for a Reddit view" };
+  function val(v) {
+    if (v === true) return "Yes"; if (v === false) return "No";
+    if (Array.isArray(v)) return v.length ? v.map(function (x) { return LBL[x] || x; }).join(", ") : "None";
+    if (v && typeof v === "object") { var k = Object.keys(v).sort(function (a, b) { return v[b] - v[a]; }); return k.length ? k.map(function (c) { return LBL[c].replace(/ \(.*| & .*/, "") + " " + Math.round(v[c] * 100) + "%"; }).join(", ") : LBL.organic; }
+    return String(v);
+  }
+  function vRules() {
+    var T = cur(), wait = waiting(T), done = T.t.proposals.filter(function (p) { return wait.indexOf(p) < 0; }), g = !!T.t.tests.length, no = denied("proposal.approve");
+    var pass = wait.filter(function (p) { return evalP(p).ok; });
+    var row = function (p) {
+      var e = evalP(p), open = S.open[p.id], b = e.before, a = e.after, moved = 0;
+      if (open) { var r2 = E.run(T.t.orders, e.cfg); r2.forEach(function (x, i) { if (JSON.stringify(x.credit) !== JSON.stringify(T.res[i].credit)) moved++; }); }
+      return '<tr class="prop"><td><button type="button" class="link" style="text-align:left;font-weight:700" id="open-' + p.id + '" data-act="expand" data-arg="' + p.id + '" aria-expanded="' + !!open + '">' + esc(p.title) + "</button>" + (p.drafted_by === "sample" ? ' <span class="mute">Sample</span>' : p.drafted_by === "claude" ? ' <span class="mute">Model draft</span>' : "") +
+        (e.ok ? "" : '<div class="bad">' + esc(e.reasons[0].replace(/^policy: /, "").replace(/^./, function (m) { return m.toUpperCase(); })) + "</div>") + '</td><td class="r nw">' + num(b.agreement, 1) + "% to " + num(a.agreement, 1) + '%</td><td class="r nw">' + (g ? num(b.geo_gap, 1) + " to " + num(a.geo_gap, 1) : '<span class="mute">No test</span>') + '</td><td class="r nw">' +
+        (e.ok ? btn("Approve", "approve", p.id, "", no) : "") + " " + btn("Reject", "reject", p.id, "", denied("proposal.reject")) + "</td></tr>" + (S.rejecting === p.id ? '<tr><td colspan="4"><form data-form="reject" data-arg="' + p.id + '" style="display:flex;gap:8px;align-items:end"><div style="flex:1"><label class="lab" for="rnote">Why reject it</label><input type="text" id="rnote" maxlength="500"></div><button class="btn go">Reject</button>' + btn("Cancel", "noreject") + "</form></td></tr>" : "") +
+        (open ? '<tr><td colspan="4" style="background:var(--tray);padding:12px 16px"><div class="two"><div><h3>Evidence</h3><ul>' + p.evidence.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + '</ul></div><div><h3>Change</h3><dl class="facts">' + p.change.map(function (c) { return "<dt>" + SET[c.path] + "</dt><dd>" + esc(c.op === "add" ? "Add " + c.value : val(c.value)) + "</dd>"; }).join("") + "<dt>Orders that change</dt><dd>" + num(moved) + "</dd></dl></div></div></td></tr>" : "");
+    };
+    var c = T.cfg, live = ["leaked_codes", "brand_is_navigation", "email_flow_defers", "view_weight", "baseline_split", "identity_threshold", "lookback_days"];
+    return '<div class="head"><h1>Rules</h1><span class="gap"></span>' + (pass.length > 1 ? btn("Approve all that pass", "all", "", "go", no) : "") + "</div>" +
+      (wait.length ? '<div class="scroll"><table class="stack"><thead><tr><th>Proposed change</th><th class="r">Survey match</th><th class="r">Gap to geo tests, points</th><th><span class="vh">Decide</span></th></tr></thead><tbody>' + wait.map(row).join("") + "</tbody></table></div>" : '<p class="empty">No proposals waiting.</p>') +
+      '<div class="two sec"><section><h2>In force, v' + c.version + '</h2><dl class="facts" style="margin-top:10px">' + live.map(function (k) { return "<dt>" + SET[k] + "</dt><dd>" + esc(val(c[k])) + "</dd>"; }).join("") + "</dl>" +
+      (c.precedents.length || Object.keys(c.rulings).length ? '<h3 style="margin-top:20px">Precedents and rulings</h3><ul style="margin-top:6px">' + c.precedents.map(function (p) { return '<li><a href="' + url("cases/" + p.id) + '">' + p.id + "</a> " + esc(names(E.describe(p))) + "</li>"; }).join("") + Object.keys(c.rulings).map(function (o) { return '<li><a href="' + url("cases/" + c.rulings[o]["case"]) + '">' + c.rulings[o]["case"] + "</a> " + o + " goes to " + LBL[c.rulings[o].ch] + "</li>"; }).join("") + "</ul>" : "") +
+      '</section><section><h2>Versions</h2><table style="margin-top:4px"><tbody>' + T.history.slice().reverse().map(function (h, i) { return '<tr><td><b>v' + h.version + "</b></td><td>" + esc(h.why.charAt(0).toUpperCase() + h.why.slice(1)) + '<div class="mute">' + esc(who(h.by)) + '</div></td><td class="r">' + (i ? btn("Restore", "restore", h.version, "", denied("config.revert")) : "Live") + "</td></tr>"; }).join("") + "</tbody></table>" +
+      (done.length ? '<h3 style="margin-top:20px">Decided</h3><ul>' + done.map(function (p) { var s = T.props[p.id]; return "<li>" + esc(p.title) + ': <span class="mute">' + s.status + " by " + esc(who(s.by)) + (s.note ? ", " + esc(s.note) : "") + "</span></li>"; }).join("") + "</ul>" : "") + "</section></div>";
+  }
+
+  /* ------------------------------------------------------------ budget */
+  function plan(T, best) {
+    var b = T.b, o = { move: b.move, locks: b.locks };
+    if (b.budget != null) o.budget = b.budget;
+    if (!best && b.spend) o.spend = b.spend;
+    return P.recommend(T.t.mmm, T.t.value, T.t.tests, o);
+  }
+  function bhead(sub, right) { return '<div class="head"><h1>Budget</h1><div class="seg">' + [["", "Split"], ["tests", "Geo tests"]].map(function (x) { return '<a href="' + url("budget" + (x[0] ? "/" + x[0] : "")) + '"' + (x[0] === sub ? ' aria-current="page"' : "") + ">" + x[1] + "</a>"; }).join("") + '</div><span class="gap"></span>' + (right || "") + "</div>"; }
+  function vBudget() {
+    if (S.id === "tests") return vTests();
+    var T = cur(), b = T.b, r = plan(T), x = r.spend, bad = Object.keys(stale()).filter(function (c) { return PAID.indexOf(c) >= 0; }), over = PAID.reduce(function (s, c) { return s + x[c]; }, 0) - r.budget, mine = !!b.spend;
+    var off = denied("plan.approve") || (bad.length ? "Data stopped for " + bad.map(function (c) { return LBL[c]; }).join(", ") : over > 1 ? "The split is over budget" : r.sure < 0.5 ? "More likely to lose money than today's split" : PAID.every(function (c) { return x[c] === r.rows[PAID.indexOf(c)].now; }) ? "Same as today" : "");
+    var worth = PAID.map(function (c) { return [c, r.worth[c]]; }).sort(function (a, z) { return z[1] - a[1]; })[0];
+    S.plan = r;
+    S.draw.push(function () { r.rows.forEach(function (q) { drawCurve(T, r, q); }); });
+    return bhead("", (mine ? btn("Best split", "best") : "") + btn("Approve split", "plan", "", "go", off)) +
+      (bad.length ? '<p class="note">Data stopped for ' + bad.map(function (c) { return LBL[c]; }).join(", ") + '. <a href="' + url("settings") + '">See connections</a></p>' : "") + (r.conflict ? '<p class="note">A geo test and the spend history disagree. The split leans on the test; run another before moving much money.</p>' : "") +
+      '<dl class="answer"><div><dt>Profit against today, a week</dt><dd class="' + (r.profit < 0 ? "bad" : "") + '">' + plus(Math.round(r.profit), usd) + "</dd></div><div><dt>8 in 10 chance of</dt><dd>" + usd(Math.round(r.low)) + " to " + usd(Math.round(r.high)) + "</dd></div><div><dt>Beats today</dt><dd>" + (r.sure > 0.99 ? "Over 99%" : pc(r.sure)) + "</dd></div><div><dt>Orders a week</dt><dd>" + plus(Math.round(r.orders)) + "</dd></div>" + (r.held > 1 ? "<div><dt>Held back</dt><dd>" + usd(r.held) + "</dd></div>" : over > 1 ? '<div><dt>Over budget</dt><dd class="bad">' + usd(over) + "</dd></div>" : "") + "</dl>" +
+      r.rows.map(function (q) {
+        var c = q.channel, lim = r.limits[c], lock = b.locks.indexOf(c) >= 0;
+        return '<div class="chan"><div><h2>' + LBL[c] + '</h2><label class="check mute"><input type="checkbox" id="lock-' + c + '" data-chg="lock" data-arg="' + c + '"' + (lock ? " checked" : "") + '>Keep as is</label></div><div><label class="vh" for="n-' + c + '">Weekly spend, ' + LBL[c] + '</label><div class="money"><input type="number" id="n-' + c + '" data-chg="spend" data-arg="' + c + '" min="' + lim[0] + '" max="' + lim[1] + '" step="50" value="' + Math.round(x[c]) + '"' + (lock ? " disabled" : "") + '></div><input type="range" id="g-' + c + '" data-inp="slide" data-arg="' + c + '" min="' + lim[0] + '" max="' + lim[1] + '" step="50" value="' + x[c] + '" aria-label="Weekly spend, ' + LBL[c] + '" style="margin-top:10px"' + (lock ? " disabled" : "") + '><div class="mute">Today ' + usd(q.now) + (x[c] !== q.now ? ", " + plus(Math.round(100 * (x[c] / q.now - 1))) + "%" : "") + '</div></div><div id="curve-' + c + '" style="min-height:96px"></div><div class="cost"><div class="mute">Next order costs</div><b style="font-size:16px">' + usd(q.next) + '</b> <span class="mute">(' + usd(q.next_low) + " to " + usd(q.next_high) + ')</span><div class="' + (q.next > T.t.value ? "bad" : "mute") + '">Worth ' + usd(T.t.value) + "</div></div></div>";
+      }).join("") +
+      '<div class="two sec"><section><h2>Limits</h2><div style="display:flex;gap:28px;flex-wrap:wrap;margin-top:12px"><div style="width:170px"><label class="lab" for="total">Budget a week</label><div class="money"><input type="number" id="total" data-chg="total" min="500" step="100" value="' + Math.round(r.budget) + '"></div></div><div><span class="lab">Largest move per channel</span>' + seg("Largest move per channel", "move", [[0.2, "20%"], [0.4, "40%"], [0.6, "60%"]], b.move) + "</div></div></section>" +
+      '<section><h2>What to test next</h2><table style="margin-top:4px"><thead><tr><th>Channel</th><th class="r">Share of orders, likely range</th><th class="r">Knowing it is worth</th><th></th></tr></thead><tbody>' + PAID.map(function (c) { return "<tr><td>" + LBL[c] + '</td><td class="r nw">' + pc(r.share[c].low) + " to " + pc(r.share[c].high) + '</td><td class="r nw">' + (r.worth[c] < 5 ? "Little" : usd(r.worth[c]) + " a week") + '</td><td class="r">' + (c === worth[0] && worth[1] >= 5 ? btn("Design test", "design", c) : "") + "</td></tr>"; }).join("") + "</tbody></table></section></div>" +
+      (T.plans.length ? '<section class="sec"><h2>Approved</h2><div class="scroll"><table><thead><tr><th>Split</th>' + PAID.map(function (c) { return '<th class="r">' + LBL[c] + "</th>"; }).join("") + '<th class="r">Expected</th><th></th></tr></thead><tbody>' + T.plans.slice().reverse().map(function (p) { return "<tr><td><b>" + p.id + "</b> " + (p.status === "live" ? "Live" : '<span class="mute">Replaced</span>') + (p.status === "live" && p.basis !== basis(T) ? ' <span class="bad">Evidence changed since</span>' : "") + "</td>" + PAID.map(function (c) { return '<td class="r">' + usd(p.spend[c]) + "</td>"; }).join("") + '<td class="r">' + plus(p.profit, usd) + '</td><td class="r">' + btn("CSV", "plancsv", p.id) + "</td></tr>"; }).join("") + "</tbody></table></div></section>" : "");
+  }
+  function basis(T) { return T.t.tests.map(function (x) { return x.id; }).join(); }
+  function drawCurve(T, r, q) {
+    var el = $("#curve-" + q.channel), W = el.clientWidth, H = 96, top = Math.max(q.now, r.limits[q.channel][1]) * 1.25, xs = [];
+    for (var i = 0; i <= 24; i++) xs.push(top * i / 24);
+    var c = P.curve(T.t.mmm, r.w, q.channel, xs), max = c[24].high || 1, X = function (v) { return 4 + (W - 12) * v / top; }, Y = function (v) { return H - 18 - (H - 26) * v / max; };
+    var line = function (k) { return c.map(function (p) { return X(p.x).toFixed(1) + "," + Y(p[k]).toFixed(1); }); };
+    el.innerHTML = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Orders a week by spend: ' + num(q.was) + " today, " + num(q.orders) + ' with this split"><polygon points="' + line("low").concat(line("high").reverse()).join(" ") + '" fill="#e4e7ec"/><polyline points="' + line("mean").join(" ") + '" fill="none" stroke="#14161a" stroke-width="2"/><line x1="4" x2="' + (W - 8) + '" y1="' + (H - 18) + '" y2="' + (H - 18) + '" stroke="#8b93a0"/><circle cx="' + X(q.now) + '" cy="' + Y(q.was) + '" r="5" fill="#fff" stroke="#14161a" stroke-width="2"/><circle cx="' + X(q.plan) + '" cy="' + Y(q.orders) + '" r="7" fill="#ffd21f" stroke="#14161a" stroke-width="2"/><text x="4" y="' + (H - 3) + '">$0</text><text x="' + (W - 8) + '" y="' + (H - 3) + '" text-anchor="end">' + usd(Math.round(top / 100) * 100) + '</text><text class="b" x="' + Math.max(4, Math.min(X(q.plan) - 6, W - 92)) + '" y="' + Math.min(H - 24, Y(q.orders) + 26) + '">' + num(q.orders) + " orders</text></svg>";
+  }
+
+  /* ------------------------------------------------------------ geo tests */
+  var GRID = { ME: [10, 0], WI: [5, 1], NH: [10, 1], WA: [0, 2], ID: [1, 2], MT: [2, 2], ND: [3, 2], MN: [4, 2], IL: [5, 2], MI: [6, 2], NY: [8, 2], MA: [9, 2], RI: [10, 2], OR: [0, 3], NV: [1, 3], WY: [2, 3], SD: [3, 3], IA: [4, 3], IN: [5, 3], OH: [6, 3], PA: [7, 3], NJ: [8, 3], CT: [9, 3],
+    CA: [0, 4], UT: [1, 4], CO: [2, 4], NE: [3, 4], MO: [4, 4], KY: [5, 4], WV: [6, 4], VA: [7, 4], MD: [8, 4], AZ: [1, 5], NM: [2, 5], KS: [3, 5], AR: [4, 5], TN: [5, 5], NC: [6, 5], SC: [7, 5], OK: [3, 6], LA: [4, 6], MS: [5, 6], AL: [6, 6], GA: [7, 6], TX: [3, 7], FL: [8, 7] };
+  function tiles(held, leaked, dropped) {
+    return '<div class="tiles" role="img" aria-label="Ads off in ' + held.join(", ") + '">' + cur().t.geo.states.map(function (s) { var g = GRID[s]; return '<span class="' + ((dropped || []).indexOf(s) >= 0 ? "out" : (leaked || []).indexOf(s) >= 0 ? "leak" : held.indexOf(s) >= 0 ? "held" : "") + '" style="grid-column:' + (g[0] + 1) + ";grid-row:" + (g[1] + 1) + '">' + s + "</span>"; }).join("") + "</div>";
+  }
+  function left(x) { return x.status === "running" ? Math.max(0, x.weeks_left - (x.skip || 0)) : 0; }
+  function state(x) { return x.status === "running" ? (left(x) ? "Week " + (x.weeks - left(x) + 1) + " of " + x.weeks : "Ready to read") : x.status === "ready" ? "Ready to read" : x.status === "accepted" ? "In use" : "Not used"; }
+  function openTest(T) { return T.exps.filter(function (x) { return x.status === "running" || x.status === "ready"; })[0]; }
+  function vTests() {
+    var T = cur(), id = S.sub, x = T.exps.filter(function (e) { return e.id === id; })[0], old = T.base.filter(function (e) { return e.id === id; })[0];
+    if (id && id !== "new" && !x && !old) return missing("No test " + id + " at " + T.t.tenant.name, "budget/tests", "All tests");
+    if (!id && T.exps.length) { x = T.exps[T.exps.length - 1]; id = x.id; }
+    var items = T.exps.slice().reverse().map(function (e) { return [e.id, e.channel, state(e)]; }).concat(T.base.map(function (e) { return [e.id, e.channel, "In use"]; }));
+    var L = '<div class="list"><div class="rows" style="margin-top:0">' + items.map(function (e) { return '<a class="item" id="t-' + e[0] + '" href="' + url("budget/tests/" + e[0]) + '"' + (id === e[0] ? ' aria-current="true"' : "") + "><b>" + LBL[e[1]] + "</b><span>" + e[0] + "</span><small>" + e[2] + "</small></a>"; }).join("") + "</div></div>";
+    return bhead("tests", id === "new" ? "" : '<a class="btn' + (openTest(T) ? "" : " go") + '" href="' + url("budget/tests/new") + '">Design test</a>') + '<div class="split ' + (S.sub ? "has" : "none") + '">' + L + '<article class="file"><a class="btn back" href="' + url("budget/tests") + '">All tests</a>' + (id === "new" ? designer(T) : x ? testFile(T, x) : old ? '<h1>' + LBL[old.channel] + '</h1><dl class="facts" style="margin-top:16px"><dt>Method</dt><dd>' + esc(old.method) + "</dd><dt>When</dt><dd>" + esc(old.weeks) + "</dd><dt>Share of orders it adds</dt><dd><b>" + pc(old.measured, 1) + "</b> ±" + num(100 * old.ci, 1) + " points</dd></dl>" : "") + "</article></div>";
+  }
+  function read(T, x) {
+    var g = T.t.geo, key = x.dropped.join();
+    if (!x.r || x.r.key !== key) { x.r = P.readout(g, P.outcome(g, x.held, x.weeks, T.t.tenant.mix[x.channel], x.leaks), x.held, x.weeks, x.seed, x.leaks, x.dropped); x.r.key = key; }
+    return x.r;
+  }
+  function testFile(T, x) {
+    var head = "<h1>" + LBL[x.channel] + '</h1><p style="margin-top:4px">' + x.id + ", ads off in " + (x.held.length - x.dropped.length) + " states for " + x.weeks + " weeks, " + pc(x.share) + " of orders</p>", closed = x.status === "accepted" || x.status === "discarded", no = denied("test.accept");
+    if (left(x)) return head + '<div class="two sec"><div><h2>' + state(x) + '</h2><p style="margin-top:8px">The result opens when the test ends.</p><dl class="facts" style="margin-top:14px"><dt>Smallest effect it can find</dt><dd>' + pc(x.detect, 1) + " of orders</dd><dt>Chance to find the expected one</dt><dd>" + (x.power > 0.99 ? "Over 99%" : pc(x.power)) + '</dd></dl><p style="margin-top:18px">' + btn("Demo: skip to the end", "skip", x.id) + "</p></div>" + tiles(x.held) + "</div>";
+    var r = read(T, x), sure = r.lift - r.ci > 0;
+    S.draw.push(function () { drawRead(x, r); });
+    return head + '<section class="sec"><dl class="answer"><div><dt>Share of orders it adds</dt><dd>' + pc(r.lift, 1) + " ±" + num(100 * r.ci, 1) + "</dd></div><div><dt>Orders missing</dt><dd>" + num(r.want - r.got) + " of " + num(r.want) + "</dd></div><div><dt>Seen by chance</dt><dd>" + (r.p < 0.01 ? "Under 1%" : pc(r.p)) + '</dd></div></dl><div id="read" style="min-height:220px"></div></section>' +
+      '<div class="two sec"><div><h2>Checks</h2><ul class="checks" style="margin-top:4px">' + r.checks.map(function (c) { return '<li class="' + (c.ok ? "" : "bad") + '"><b aria-hidden="true">' + (c.ok ? "✓" : "✕") + "</b><span>" + esc(c.text.charAt(0).toUpperCase() + c.text.slice(1)) + (c.id === "leak" && !c.ok && !closed ? "<br>" + btn("Leave " + (r.leaked.length > 1 ? "them" : r.leaked[0]) + " out", "drop", x.id, "", no) : "") + "</span></li>"; }).join("") + "</ul>" +
+      (closed ? "<p><b>" + state(x) + "</b>" + (x.note ? ". " + esc(x.note) : "") + "</p>" : '<div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">' + btn("Use this result", "accept", x.id, "go", no || (r.ok ? "" : "A check failed")) + btn("Don't use it", "discard", x.id, "", no) + "</div>" + (S.discarding === x.id ? '<form data-form="discard" data-arg="' + x.id + '" style="margin-top:14px"><label class="lab" for="xnote">Why not</label><input type="text" id="xnote" maxlength="500"><button class="btn go" style="margin-top:8px">Close test</button></form>' : "")) +
+      (sure || closed ? "" : '<p class="mute" style="margin-top:10px">The range includes zero.</p>') + "</div>" + tiles(x.held, r.leaked, x.dropped) + "</div>";
+  }
+  function drawRead(x, r) {
+    var el = $("#read"), W = el.clientWidth; if (!W) return;
+    var H = 220, n = r.series.length, max = 0, min = 1e9;
+    r.series.forEach(function (p) { max = Math.max(max, p.got, p.want); min = Math.min(min, p.got, p.want); });
+    var lo = Math.max(0, min - (max - min) * 0.3), X = function (i) { return 40 + (W - 112) * i / (n - 1); }, Y = function (v) { return 14 + (H - 44) * (1 - (v - lo) / (max * 1.03 - lo)); }, cut = X(11.5);
+    var L = function (k) { return r.series.map(function (p, i) { return X(i).toFixed(1) + "," + Y(p[k]).toFixed(1); }).join(" "); }, ticks = "";
+    [lo, (lo + max) / 2, max].forEach(function (v) { ticks += '<text x="34" y="' + (Y(v) + 4) + '" text-anchor="end">' + num(v) + "</text>"; });
+    var last = r.series[n - 1];
+    el.innerHTML = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Weekly orders in the held-out states, expected and actual"><rect x="' + cut + '" y="6" width="' + (W - 72 - cut) + '" height="' + (H - 36) + '" fill="#f0f2f5"/>' + ticks + '<polyline points="' + L("want") + '" fill="none" stroke="#4a505a" stroke-width="2" stroke-dasharray="5 4"/><polyline points="' + L("got") + '" fill="none" stroke="#14161a" stroke-width="2.5"/>' +
+      '<text class="b" x="' + (cut + 8) + '" y="' + (H - 38) + '">Ads off</text><text x="' + (W - 64) + '" y="' + (Y(last.want) + 4) + '">Expected</text><text class="b" x="' + (W - 64) + '" y="' + (Y(last.got) + 4) + '">Actual</text><text x="40" y="' + (H - 8) + '">12 weeks before</text><text x="' + (W - 72) + '" y="' + (H - 8) + '" text-anchor="end">Week ' + x.weeks + "</text></svg>";
+  }
+  function designer(T) {
+    var n = T.nt, r = plan(T, true), ch = n.channel || PAID.slice().sort(function (a, b) { return r.worth[b] - r.worth[a]; })[0], exp = r.share[ch].mean, d = P.design(T.t.geo, n.share, n.weeks, exp, 4), open = openTest(T), bad = stale()[ch];
+    var off = denied("test.start") || (open ? open.id + " is still open" : bad ? "Data stopped for " + LBL[ch] : d.ok ? "" : "The effect would be lost in the noise"), cost = d.missing * T.t.value - r.rows[PAID.indexOf(ch)].now * d.share * n.weeks;
+    n.channel = ch; S.design = { d: d, ch: ch };
+    S.draw.push(function () { drawPower(d, exp, n.weeks); });
+    return '<h1>New test</h1><div class="two" style="margin-top:20px"><div><div class="field"><span class="lab">Switch off</span>' + seg("Channel", "tch", PAID.map(function (c) { return [c, LBL[c]]; }), ch) + '</div><div class="field"><span class="lab">For</span>' + seg("Weeks", "tw", P.LENGTHS.map(function (w) { return [w, String(w)]; }), n.weeks) + ' <span class="mute">weeks</span></div><div class="field"><span class="lab">In states with</span>' + seg("Share of orders", "ts", [[0.1, "10%"], [0.2, "20%"], [0.3, "30%"], [0.4, "40%"], [0.5, "50%"]], n.share) + ' <span class="mute">of orders</span></div>' +
+      '<dl class="facts" style="margin:20px 0"><dt>Expected effect</dt><dd>' + pc(exp, 1) + " of orders</dd><dt>Smallest it can find</dt><dd>" + pc(d.detect, 1) + '</dd><dt>Chance to find it</dt><dd class="' + (d.ok ? "" : "bad") + '"><b>' + (d.power > 0.99 ? "Over 99%" : pc(d.power)) + "</b></dd><dt>" + (cost >= 0 ? "Profit given up" : "Saved while off") + "</dt><dd>" + usd(Math.round(Math.abs(cost) / 100) * 100) + "</dd></dl>" + btn("Start test", "start", "", "go", off) + (off ? '<p class="mute" style="margin-top:8px">' + esc(off) + "</p>" : "") + '</div><div><h2 style="margin-bottom:10px">Ads off in ' + d.held.length + " states</h2>" + tiles(d.held) + '</div></div><section class="sec"><h2>Smallest effect by length</h2><div id="power" style="min-height:180px;margin-top:8px"></div></section>';
+  }
+  function drawPower(d, exp, weeks) {
+    var el = $("#power"), W = Math.min(el.clientWidth, 760); if (!W) return;
+    var H = 180, max = Math.max(exp, d.curve[0].detect) * 1.15, X = function (w) { return 44 + (W - 70) * (w - 2) / 6; }, Y = function (v) { return 10 + (H - 40) * (1 - v / max); };
+    el.innerHTML = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Smallest effect the test can find, by weeks"><line x1="44" x2="' + (W - 16) + '" y1="' + Y(exp) + '" y2="' + Y(exp) + '" stroke="#14161a" stroke-dasharray="5 4" stroke-width="1.5"/><text class="b" x="50" y="' + (Y(exp) + 16) + '">Expected effect ' + pc(exp, 1) + '</text><line x1="44" x2="' + (W - 16) + '" y1="' + Y(0) + '" y2="' + Y(0) + '" stroke="#8b93a0"/><polyline fill="none" stroke="#14161a" stroke-width="2" points="' + d.curve.map(function (c) { return X(c.weeks) + "," + Y(c.detect); }).join(" ") + '"/>' +
+      d.curve.map(function (c) { var on = c.weeks === weeks; return '<circle cx="' + X(c.weeks) + '" cy="' + Y(c.detect) + '" r="' + (on ? 7 : 4) + '" fill="' + (on ? "#ffd21f" : "#14161a") + '" stroke="#14161a" stroke-width="2"/><text x="' + X(c.weeks) + '" y="' + (H - 10) + '" text-anchor="middle" class="' + (on ? "b" : "") + '">' + c.weeks + (c.weeks === 2 ? " weeks" : "") + "</text>"; }).join("") + '<text x="38" y="' + (Y(d.curve[0].detect) + 4) + '" text-anchor="end">' + pc(d.curve[0].detect) + "</text></svg>";
+  }
+
+  /* ------------------------------------------------------------ settings */
+  var SUB = [["connections", "Connections"], ["signals", "Signals"], ["people", "People"], ["audit", "Audit log"], ["store", "Add a store"]];
+  function vSettings() {
+    var sub = SUB.some(function (x) { return x[0] === S.id; }) ? S.id : "connections";
+    return '<div class="head"><h1>Settings</h1></div><div class="menu"><nav aria-label="Settings">' + SUB.map(function (x) { return '<a href="' + url("settings/" + x[0]) + '"' + (x[0] === sub ? ' aria-current="page"' : "") + ">" + x[1] + "</a>"; }).join("") + "</nav><div>" + { connections: sConn, signals: sSignals, people: sPeople, audit: sAudit, store: sStore }[sub]() + "</div></div>";
+  }
+  function sConn() {
+    var T = cur(), A = T.t.admin, J = syncs().filter(function (j) { return j.kind === "sync"; }), kinds = D.service.connector_kinds;
+    return A.stores.map(function (s) {
+      var rows = A.connectors.filter(function (c) { return c.store === s.id; }).map(function (c) {
+        var j = J.filter(function (x) { return x.store === s.id && x.what === c.kind; })[0], dead = j && j.status === "dead" && !T.fixed[j.id];
+        return "<tr><td><b>" + esc(kinds[c.kind].label) + '</b><div class="mute">' + esc(kinds[c.kind].signals.join(", ")) + "</div></td><td>" + (dead ? '<span class="bad">Stopped after ' + plural(j.attempts, "try").replace("trys", "tries") + ". " + esc(j.error.replace(/^\w+: /, "")) + "</span>" : j && T.fixed[j.id] ? "Synced just now" : "Synced " + esc(c.last_sync || "never")) + '</td><td class="r">' + (dead ? btn("Retry", "retry", j.id, "", denied("job.retry")) : "") + "</td></tr>";
+      }).join("");
+      return '<section style="margin-bottom:32px"><h2>' + esc(s.name) + '</h2><p class="mute">' + esc(s.domain) + ", " + s.currency + (s.status === "live" ? "" : ", " + s.status) + '</p><table class="conn" style="margin-top:6px"><tbody>' + rows + "</tbody></table></section>";
+    }).join("");
+  }
+  function sSignals() {
+    var M = cur().t.signals;
+    return D.tiers.map(function (t) {
+      return '<section style="margin-bottom:28px"><h2>' + t.name + '</h2><p class="mute">' + esc(t.about) + '</p><div class="scroll"><table style="margin-top:4px;min-width:560px"><thead><tr><th style="width:36%">Signal</th><th>Weak spot</th><th class="r" style="width:12%">Orders with it</th><th class="r" style="width:8%">Right</th></tr></thead><tbody>' + D.catalog.filter(function (s) { return s.tier === t.id; }).map(function (s) { var m = M[s.id] || {}; return "<tr><td><b>" + esc(s.name) + "</b></td><td>" + esc(s.fails) + '</td><td class="r">' + (m.coverage != null ? num(m.coverage) + "%" : "") + '</td><td class="r ' + (m.precision != null && m.precision < 50 ? "bad" : "") + '">' + (m.precision != null ? m.precision + "%" : "") + "</td></tr>"; }).join("") + "</tbody></table></div></section>";
+    }).join("");
+  }
+  function sPeople() {
+    var roles = ["owner", "analyst", "viewer", "operator"], W = { read: "Read", "proposal.approve": "Approve rule changes", "proposal.reject": "Reject rule changes", "config.revert": "Restore rules", "connector.manage": "Manage connections", "store.onboard": "Add stores", "member.manage": "Manage people", "job.retry": "Retry syncs", "learn.run": "Ask for proposals", "case.open": "Open cases", "case.rule": "Rule on cases", "plan.approve": "Approve budget", "test.start": "Start geo tests", "test.accept": "Use test results" };
+    return '<table><tbody>' + cur().t.admin.members.map(function (m) { return "<tr><td><b>" + esc(m.name) + '</b><div class="mute">' + esc(m.title) + '</div></td><td class="r">' + m.role + "</td></tr>"; }).join("") + '</tbody></table><h2 class="sec" style="margin-bottom:4px">Roles</h2><div class="scroll"><table style="min-width:480px"><thead><tr><th>May</th>' + roles.map(function (r) { return '<th class="r">' + r + "</th>"; }).join("") + "</tr></thead><tbody>" + Object.keys(D.permissions).map(function (a) { return "<tr><td>" + (W[a] || a) + "</td>" + roles.map(function (r) { return '<td class="r">' + (D.permissions[a].indexOf(r) >= 0 ? "Yes" : '<span class="mute">No</span>') + "</td>"; }).join("") + "</tr>"; }).join("") + "</tbody></table></div>";
+  }
+  function sAudit() {
+    var T = cur(), jobs = {}, stores = {};
+    syncs().forEach(function (j) { jobs["job:" + j.id] = j; }); T.t.admin.stores.forEach(function (s) { stores["store:" + s.id] = 1; });
+    var rows = T.audit.concat(D.service.audit.filter(function (a) { var x = a.target || ""; return x === S.tid || x.indexOf(S.tid + ":") === 0 || stores[x] || jobs[x]; }));
+    var note = function (a) { var d = a.detail || {}; return d.reasons ? String(d.reasons[0]).replace(/^policy: /, "") : d.note || d.reason || d.why || d.error || (d.version ? "rules v" + d.version : ""); };
+    return '<p class="' + (D.service.chain.ok ? "mute" : "bad") + '">' + (D.service.chain.ok ? "Hash chain intact" : "Hash chain broken") + '</p><div class="scroll"><table style="min-width:600px"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th></tr></thead><tbody>' + rows.slice(0, 60).map(function (a) { return '<tr><td class="nw">' + esc(a.at) + "</td><td>" + esc(who(a.actor)) + '</td><td class="nw' + (/blocked|denied|dead/.test(a.action) ? " bad" : "") + '">' + esc(a.action.replace(/[._]/g, " ").replace(/^./, function (m) { return m.toUpperCase(); })) + '<div class="id mute">' + esc((a.target || "").replace(S.tid + ":", "")) + "</div></td><td>" + esc(note(a)) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+  }
+  var OB = D.service.onboarding_steps;
+  function sStore() {
+    var w = cur().ob, next = OB.filter(function (s) { return w.done.indexOf(s.id) < 0; })[0], no = denied("store.onboard");
+    var side = '<ol>' + OB.map(function (s) { var d = w.done.indexOf(s.id) >= 0; return '<li class="line' + (next && s.id === next.id ? " now" : "") + '"><span aria-hidden="true">' + (d ? "✓" : "") + "</span><span>" + esc(s.title) + (d ? '<span class="vh"> done</span>' : "") + "</span></li>"; }).join("") + "</ol>";
+    var inp = function (id, l, v) { return '<div class="field"><label class="lab" for="' + id + '">' + l + '</label><input type="text" id="' + id + '" value="' + esc(v) + '"></div>'; }, box = function (id, l, on) { return '<label class="check"><input type="checkbox" id="' + id + '"' + (on ? " checked" : "") + ">" + l + "</label>"; }, sel = function (id, l, o) { return '<div class="field"><label class="lab" for="' + id + '">' + l + '</label><select id="' + id + '">' + o.map(function (x) { return "<option>" + x + "</option>"; }).join("") + "</select></div>"; };
+    var F = next && { store: inp("f_name", "Store name", cur().t.tenant.name.split(" ")[0] + " Canada") + inp("f_domain", "Domain", "example.ca") + sel("f_cur", "Currency", ["CAD", "USD", "EUR", "GBP", "AUD"]), shopify: inp("f_shop", "Shop", "my-store.myshopify.com") + box("s1", "read_orders", 1) + box("s2", "read_discounts") + box("s3", "read_customers", 1), pixel: "<p>Add this to theme.liquid.</p><p class=\"id\" style=\"background:var(--tray);padding:10px;margin-top:8px;overflow-wrap:anywhere\">&lt;script async src=\"https://ingest.example/a.js\"&gt;&lt;/script&gt;</p>",
+      ad_platforms: box("p_meta", "Meta", 1) + box("p_google", "Google Ads", 1) + box("p_reddit", "Reddit Ads"), klaviyo: box("k_skip", "Skip for now"), survey: sel("f_prov", "Survey", ["", "Fairing", "KnoCommerce"]), codes: '<div class="field"><label class="lab" for="f_codes">Code, owner, affiliate or creator</label><textarea id="f_codes" rows="4" class="id">MAYA20, Maya Lin, creator\nSKINLAB10, SkinLab Reviews, affiliate</textarea></div>', backfill: "<p>Loads the last 90 days from every connection.</p>", first_report: "<p>Every backfill is done.</p>" }[next.id];
+    return '<div class="two"><div>' + (next ? "<h2>" + esc(next.title) + '</h2><form data-form="ob" data-arg="' + next.id + '" style="margin-top:12px">' + F + (w.err ? '<p class="bad" role="alert" style="margin-top:12px">' + esc(w.err) + "</p>" : "") + '<button class="btn go" style="margin-top:16px"' + (no ? ' disabled title="' + esc(no) + '"' : "") + ">" + (next.id === "first_report" ? "Go live" : "Check and continue") + "</button></form>" + (no ? '<p class="mute" style="margin-top:8px">' + esc(no) + "</p>" : "") : "<h2>The store is live</h2>") + "</div>" + side + "</div>";
   }
   function obRun(step) {
-    var w = S.ob[S.tid], v = function (id) { var el = document.getElementById(id); return el ? (el.type === "checkbox" ? el.checked : el.value) : null; };
-    var check = {
-      store: function () { if (!v("f_name") || v("f_domain").indexOf(".") < 0 || ["USD", "EUR", "GBP", "CAD", "AUD"].indexOf(v("f_cur")) < 0) throw "name, a domain and a supported currency are required"; return v("f_name") + " (" + v("f_domain") + ")"; },
-      shopify: function () { if (!/\.myshopify\.com$/.test(v("f_shop"))) throw "shop must be a .myshopify.com domain"; var miss = []; if (!v("s1")) miss.push("read_orders"); if (!v("s2")) miss.push("read_discounts"); if (miss.length) throw "missing scopes: " + miss.join(", "); return "connected " + v("f_shop"); },
-      pixel: function () { return "37 events seen; cookie is set server-side (1st party, 400 days)"; },
-      ad_platforms: function () { var c = []; if (v("p_meta")) c.push("meta"); if (v("p_google")) c.push("google_ads"); if (v("p_reddit")) c.push("reddit_ads"); if (!c.length) throw "connect at least one ad platform"; return "connected " + c.join(", ") + (v("p_meta") ? " (Meta CAPI match quality 7.4)" : ""); },
-      klaviyo: function () { return v("k_skip") ? "skipped" : "connected"; },
-      survey: function () { if (!v("f_prov")) throw "choose Fairing or KnoCommerce"; return v("f_prov") + " with Arbiter's question set"; },
-      codes: function () { var seen = {}, lines = v("f_codes").split("\n").filter(function (l) { return l.trim(); }); lines.forEach(function (l) { var p = l.split(",").map(function (x) { return x.trim(); }); if (!p[0] || !p[1] || ["affiliate", "creator"].indexOf(p[2]) < 0) throw "every code needs an owner and a channel (affiliate or creator)"; if (seen[p[0].toUpperCase()]) throw "code listed twice: " + p[0]; seen[p[0].toUpperCase()] = 1; }); return lines.length + " partner codes mapped"; },
-      backfill: function () { return "6 backfill jobs queued, all done after one Reddit retry"; },
-      first_report: function () { return "store is live; first resolution queued"; }
-    };
-    try { var note = check[step](); w.done.push(step); w.notes.push(note); w.err = ""; audit("onboard." + step, "store:new", { note: note }); }
-    catch (e) { w.err = String(e); }
-    render();
+    var w = cur().ob, v = function (id) { var e = document.getElementById(id); return e.type === "checkbox" ? e.checked : e.value.trim(); }, need = function (ok, m) { if (!ok) throw new Error(m); };
+    try {
+      if (step === "store") need(v("f_name") && /^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(v("f_domain")), "Enter a name and a domain like example.ca.");
+      if (step === "shopify") { need(/^[a-z0-9-]+\.myshopify\.com$/i.test(v("f_shop")), "Use the .myshopify.com address."); need(v("s1") && v("s2"), "Arbiter needs read_orders and read_discounts."); }
+      if (step === "ad_platforms") need(v("p_meta") || v("p_google") || v("p_reddit"), "Pick at least one.");
+      if (step === "survey") need(v("f_prov"), "Pick a survey app.");
+      if (step === "codes") { var seen = {}; v("f_codes").split("\n").filter(Boolean).forEach(function (l) { var p = l.split(",").map(function (x) { return x.trim(); }); need(p[0] && p[1] && /^(affiliate|creator)$/.test(p[2]), "Each line needs a code, an owner, and affiliate or creator."); need(!seen["_" + p[0].toUpperCase()], p[0] + " is listed twice."); seen["_" + p[0].toUpperCase()] = 1; }); }
+      w.done.push(step); w.err = ""; log("onboard." + step, "store:new");
+    } catch (e) { w.err = e.message; }
   }
 
   /* ------------------------------------------------------------ actions */
-  function approve(pid) {
-    var T = cur(), p = T.t.proposals.filter(function (x) { return x.id === pid; })[0], ev = evalP(p);
-    if (!can("proposal.approve")) return toast(D.users[S.user].name + " (" + role() + ") can't approve.");
-    if (!ev.ok) { audit("proposal.blocked", S.tid + ":" + pid, { reasons: ev.reasons }); return toast("Code blocked it: " + ev.reasons[0]); }
-    var before = T.truth;
-    T.cfg = ev.cfg; T.history.push({ version: T.cfg.version, by: S.user, why: p.title, cfg: T.cfg });
-    T.status[pid] = { status: "approved", by: S.user, version: T.cfg.version };
-    audit("proposal.approve", S.tid + ":" + pid, { version: T.cfg.version });
-    recompute(S.tid);
-    toast("Config v" + T.cfg.version + " is live. " + fmt(T.t.orders.length) + " orders re-resolved: credited right " + fmt(before.accuracy, 1) + "% → " + fmt(T.truth.accuracy, 1) + "%, channel accuracy " + fmt(100 - before.misallocated, 1) + "% → " + fmt(100 - T.truth.misallocated, 1) + "%.");
-    render();
+  function toast(text, undo) {
+    var el = $("#toast"); el.innerHTML = "<span>" + esc(text) + "</span>" + (undo ? '<button type="button">Undo</button>' : "");
+    if (undo) el.querySelector("button").onclick = function () { el.className = ""; undo(); render(); };
+    el.className = "on"; clearTimeout(toast.h); toast.h = setTimeout(function () { el.className = ""; }, undo ? 9000 : 4500);
   }
-  function reject(pid, note) {
-    var T = cur();
-    if (!note) return toast("Say why: the learner reads rejections.");
-    T.status[pid] = { status: "rejected", by: S.user, note: note };
-    audit("proposal.reject", S.tid + ":" + pid, { note: note });
-    S.reject = null; toast("Rejected. Logged with your reason."); render();
+  function save(name, text) { var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" })); a.download = name; a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000); }
+  function approve(p) { var T = cur(), e = evalP(p); if (!can("proposal.approve") || !e.ok) return false; newVersion(e.cfg, p.title); T.props[p.id] = { status: "approved", by: S.user, version: T.cfg.version }; log("proposal.approve", S.tid + ":" + p.id, { version: T.cfg.version }); return true; }
+  function snapshot() { var T = cur(), h = T.history.slice(), c = T.cfg, p = copy(T.props), k = copy(T.cases); return function () { T.history = h; T.cfg = c; T.props = p; T.cases = k; recompute(T); log("undo", S.tid); }; }
+  var ACT = {
+    expand: function (a) { S.open[a] = !S.open[a]; },
+    unit: function (a) { S.unit = a; },
+    stage: function (a) { S.f.stage = a; if (S.id) go("cases"); },
+    show: function (a) { S.f = { q: "", rule: "", ch: a, stage: S.f.stage }; go("orders"); },
+    dispute: function (a) { S.disputing = a; S.focus = "dwho"; }, nodispute: function () { S.disputing = null; },
+    approve: function (a) { var T = cur(), u = snapshot(), b = T.bt.agreement; if (approve(prop(a))) toast("Rules v" + T.cfg.version + " are live. Survey match " + num(b, 1) + "% to " + num(T.bt.agreement, 1) + "%.", u); },
+    all: function () {
+      var T = cur(), u = snapshot(), n = 0, skipped = 0;
+      waiting(T).filter(function (p) { return evalP(p).ok; }).forEach(function (p) { if (approve(p)) n++; else skipped++; });      // each is checked again on top of the ones before it
+      toast(plural(n, "change") + " approved, one at a time." + (skipped ? " " + skipped + " no longer passed." : ""), u);
+    },
+    reject: function (a) { S.rejecting = a; S.focus = "rnote"; }, noreject: function () { S.rejecting = null; },
+    restore: function (a) { if (!can("config.revert")) return; var T = cur(), u = snapshot(), h = T.history.filter(function (x) { return x.version === +a; })[0]; newVersion(copy(h.cfg), "Restore v" + a); log("config.revert", S.tid, { version: T.cfg.version }); toast("v" + a + " is live again as v" + T.cfg.version + ".", u); },
+    withdraw: function (a) { withdraw(a); toast(a + " is open again."); },
+    stopen: function () {
+      if (!can("case.open")) return;
+      var T = cur(), st = T.st, p = T.t.tenant.partners.filter(function (x) { return x.code === st.partner; })[0], n = 0;
+      st.rows.forEach(function (r) { if (r.status === "contested" && !T.cases.some(function (c) { return c.order === r.order && c.partner === p.code && c.status === "open"; })) { addCase(r.order, p.channel, p.code, p.owner, "From a partner statement."); n++; } });
+      S.f.stage = "open"; toast(plural(n, "case") + " opened."); go("cases");
+    },
+    stcsv: function () { var st = cur().st; save("statement-" + st.partner + ".csv", P.toCsv(["order", "result", "why", "usd"], st.rows.map(function (r) { return [r.order, r.status, r.why, r.usd]; }))); },
+    best: function () { cur().b.spend = null; },
+    move: function (a) { var b = cur().b; b.move = +a; b.spend = null; },
+    design: function (a) { cur().nt.channel = a; go("budget/tests/new"); },
+    plan: function () {
+      var T = cur(), r = S.plan; if (!can("plan.approve")) return;
+      T.plans.forEach(function (p) { p.was_status = p.status; p.status = "replaced"; });
+      var p = { id: "P-" + (T.plans.length + 1), spend: r.spend, profit: Math.round(r.profit), status: "live", basis: basis(T), was: T.t.mmm.level };
+      T.plans.push(p); log("plan.approve", S.tid + ":" + p.id);
+      toast(p.id + " is approved. Download the CSV for the ad accounts.", function () { T.plans.pop(); T.plans.forEach(function (q) { q.status = q.was_status; }); log("plan.undo", S.tid + ":" + p.id); });
+    },
+    plancsv: function (a) { var p = cur().plans.filter(function (x) { return x.id === a; })[0]; save("budget-" + a + ".csv", P.toCsv(["channel", "weekly_spend_now", "weekly_spend_plan"], PAID.map(function (c) { return [c, p.was[c], p.spend[c]]; }))); },
+    tch: function (a) { cur().nt.channel = a; }, tw: function (a) { cur().nt.weeks = +a; }, ts: function (a) { cur().nt.share = +a; },
+    start: function () {
+      var T = cur(), d = S.design.d; if (!can("test.start") || openTest(T) || !d.ok) return;
+      var n = 5; Object.keys(S.T).forEach(function (t) { S.T[t].exps.forEach(function (x) { n = Math.max(n, +x.id.slice(4)); }); });
+      var x = { id: "GEO-" + (n + 1), channel: S.design.ch, weeks: d.weeks, held: d.held, share: d.share, sd: d.sd, power: d.power, detect: d.detect, seed: 4, leaks: {}, dropped: [], status: "running", weeks_left: d.weeks, by: S.user };
+      T.exps.push(x); log("test.start", S.tid + ":" + x.id); toast(x.id + " started. Switch " + LBL[x.channel] + " off in " + d.held.length + " states."); go("budget/tests/" + x.id);
+    },
+    skip: function (a) { var x = exp(a); x.skip = x.weeks_left; },
+    drop: function (a) { if (!can("test.accept")) return; var x = exp(a), s = x.r.leaked; x.dropped = x.dropped.concat(s).sort(); log("test.drop", S.tid + ":" + a, { note: s.join(", ") }); toast(s.join(", ") + " left out and the result worked out again."); },
+    accept: function (a) {
+      var T = cur(), x = exp(a), r = x.r; if (!can("test.accept") || !r.ok) return;
+      x.status = "accepted"; x.result = { measured: Math.round(Math.max(0, r.lift) * 1000) / 1000, ci: Math.round(r.ci * 1000) / 1000, method: "Geo holdout: off in " + (x.held.length - x.dropped.length) + " states for " + x.weeks + " weeks" };
+      recompute(T); T.b.spend = null; log("test.accept", S.tid + ":" + a); toast(a + " now guides the budget and checks rule changes.", function () { x.status = "ready"; delete x.result; recompute(T); log("test.undo", S.tid + ":" + a); });
+    },
+    discard: function (a) { S.discarding = a; S.focus = "xnote"; },
+    retry: function (a) { if (!can("job.retry")) return; cur().fixed[a] = 1; log("job.retry", "job:" + a); toast("Synced."); }
+  };
+  function prop(id) { return cur().t.proposals.filter(function (p) { return p.id === id; })[0]; }
+  function exp(id) { return cur().exps.filter(function (x) { return x.id === id; })[0]; }
+  function addCase(order, ch, partner, by, note) {
+    var T = cur(), n = 100; T.cases.forEach(function (c) { n = Math.max(n, +c.id.slice(2)); });
+    var c = { id: "C-" + (n + 1), order: order, store: T.t.orders[orderOf(order)].store, ch: ch, partner: partner, by: by, note: note, opened: "2026-12-07", status: "open" };
+    T.cases.push(c); log("case.open", S.tid + ":" + c.id); return c;
   }
-  function revert(v) {
-    var T = cur(), h = T.history.filter(function (x) { return x.version === v; })[0];
-    var nv = T.cfg.version + 1; T.cfg = JSON.parse(JSON.stringify(h.cfg)); T.cfg.version = nv;
-    T.history.push({ version: nv, by: S.user, why: "revert to v" + v, cfg: T.cfg });
-    audit("config.revert", S.tid, { to: v, version: nv }); recompute(S.tid);
-    toast("Reverted: config v" + nv + " = v" + v + ". Accuracy now " + T.truth.accuracy + "%."); render();
+  function withdraw(id) {
+    var T = cur(), c = T.cases.filter(function (x) { return x.id === id; })[0], cfg = copy(T.cfg), n = cfg.precedents.length + Object.keys(cfg.rulings).length;
+    if (!can("case.rule") || c.status === "open") return;
+    cfg.precedents = cfg.precedents.filter(function (p) { return p.id !== id; });
+    Object.keys(cfg.rulings).forEach(function (o) { if (cfg.rulings[o]["case"] === id) delete cfg.rulings[o]; });
+    if (cfg.precedents.length + Object.keys(cfg.rulings).length !== n) newVersion(cfg, id + " withdrawn");
+    c.status = "open"; ["outcome", "reason", "ruled_by", "precedent", "moved"].forEach(function (k) { delete c[k]; });
+    S.f.stage = "open"; log("case.withdraw", S.tid + ":" + id);
   }
+  var FORM = {
+    dispute: function (id) {
+      var v = $("#dwho").value, T = cur(), p = v.charAt(0) === "p" ? T.t.tenant.partners.filter(function (x) { return x.code === v.slice(2); })[0] : null;
+      var c = addCase(id, p ? p.channel : v.slice(2), p ? p.code : null, p ? p.owner : D.users[S.user].name, $("#dnote").value.trim());
+      S.disputing = null; S.f.stage = "open"; go("cases/" + c.id);
+    },
+    rule: function (id) {
+      var T = cur(), c = T.cases.filter(function (x) { return x.id === id; })[0], v = document.querySelector("input[name=ruling]:checked"), why = $("#reason").value.trim();
+      if (!can("case.rule") || !v) return;
+      if (!why) { S.focus = "reason"; return toast("Give a reason. The claimant will read it."); }
+      var kind = v.value.charAt(0) === "p" ? "precedent" : v.value, cfg = copy(T.cfg), u = snapshot();
+      if (kind === "order") { if (!P.canRule(T.t.orders[orderOf(c.order)], T.cfg, c.ch, c.partner).ok) return; cfg.rulings[c.order] = { ch: c.ch, "case": id }; newVersion(cfg, id + ": one order"); }
+      if (kind === "precedent") {
+        var p = bestFor(c).rows[+v.value.slice(1)]; if (!p.replay.ok) return;
+        c.precedent = { id: id, over: p.over, ev: p.ev, credit: p.credit }; c.moved = p.replay.moved.length;
+        cfg.precedents = cfg.precedents.concat([c.precedent]); newVersion(cfg, id + ": " + names(E.describe(p)));
+      }
+      c.status = "ruled"; c.outcome = kind; c.reason = why; c.ruled_by = S.user; S.reason = ""; S.pick = null; S.f.stage = "ruled";
+      log("case." + kind, S.tid + ":" + id, { reason: why });
+      toast(kind === "precedent" ? "Precedent set. " + plural(c.moved, "order") + " moved." : kind === "order" ? c.order + " now goes to " + LBL[c.ch] + "." : id + " closed.", function () { u(); S.f.stage = "open"; go("cases/" + id); });
+      go("cases/" + id);
+    },
+    statement: function () {
+      var T = cur(), code = $("#partner").value; S.err = "";
+      try { T.st = P.statement(T.t, T.cfg, code, $("#lines").value); } catch (e) { T.st = null; S.err = e.message.charAt(0).toUpperCase() + e.message.slice(1) + "."; }
+      S.lines = $("#lines").value; S.partner = code; S.linesFor = S.tid + code;
+    },
+    reject: function (id) { var n = $("#rnote").value.trim(); if (!n) { S.focus = "rnote"; return toast("Say why, so it isn't proposed again."); } if (!can("proposal.reject")) return; var u = snapshot(); cur().props[id] = { status: "rejected", by: S.user, note: n }; log("proposal.reject", S.tid + ":" + id, { note: n }); S.rejecting = null; toast("Rejected.", u); },
+    discard: function (id) { var n = $("#xnote").value.trim(); if (!n) { S.focus = "xnote"; return toast("Say why the result isn't used."); } if (!can("test.accept")) return; var x = exp(id); x.status = "discarded"; x.note = n; S.discarding = null; log("test.discard", S.tid + ":" + id, { note: n }); },
+    ob: obRun
+  };
+  var CHG = {
+    actual: function (e) { S.actual = e.checked; }, rule: function (e) { S.f.rule = e.value; if (S.id) go("orders"); }, ch: function (e) { S.f.ch = e.value; if (S.id) go("orders"); },
+    pick: function (e) { S.pick = { c: document.querySelector("[data-form=rule]").dataset.arg, v: e.value }; },
+    partner: function (e) { S.partner = e.value; S.lines = null; cur().st = null; },
+    lock: function (e) { var b = cur().b, c = e.dataset.arg; b.locks = e.checked ? b.locks.concat([c]) : b.locks.filter(function (x) { return x !== c; }); b.spend = null; },
+    spend: function (e) { setSpend(e.dataset.arg, +e.value); },
+    total: function (e) { var b = cur().b, lv = cur().t.mmm.level, today = lv.meta + lv.google + lv.reddit; b.budget = Math.max(500, Math.min(3 * today, e.value === "" ? today : +e.value)); b.spend = null; if (+e.value !== b.budget) toast("Budget kept between $500 and " + usd(3 * today) + "."); }
+  };
+  function setSpend(c, v) { var T = cur(), r = S.plan, x = copy(r.spend), l = r.limits[c]; x[c] = Math.min(l[1], Math.max(l[0], isFinite(v) ? v : l[0])); T.b.spend = x; }
+  var INP = {
+    q: function (e) { S.f.q = e.value; if (S.id) { S.id = ""; history.replaceState(null, "", url("orders")); } },
+    thr: function (e) { S.thr = +e.value; }, slide: function (e) { setSpend(e.dataset.arg, +e.value); },
+    reason: function (e) { S.reason = e.value; return false; }, lines: function (e) { S.lines = e.value; S.linesFor = S.tid + $("#partner").value; return false; }
+  };
 
-  /* ------------------------------------------------------------ render */
-  var VIEWS = { truth: vTruth, orders: vOrders, identity: vIdentity, signals: vSignals, learning: vLearning, admin: vAdmin };
-  function render() { chrome(); $("#view").innerHTML = VIEWS[S.view](); }
-  function route() { var v = (location.hash || "#truth").slice(1); S.view = VIEWS[v] ? v : "truth"; S.thr = null; render(); window.scrollTo(0, 0); }
-  window.addEventListener("hashchange", route);
-  $("#tenantSel").addEventListener("change", function (e) { S.tid = e.target.value; var us = usersFor(S.tid); S.user = us.filter(function (u) { return D.users[u].memberships[S.tid] === "owner"; })[0] || us[0]; S.reject = null; render(); });
-  $("#userSel").addEventListener("change", function (e) { S.user = e.target.value; S.reject = null; render(); });
-  document.addEventListener("click", function (e) {
-    var b = e.target.closest("[data-order],[data-gorder],[data-approve],[data-reject],[data-rejectok],[data-cancel],[data-revert],[data-retry],[data-obstep]");
-    if (!b) return;
-    if (b.dataset.order) { S.order[S.tid] = b.dataset.order; render(); }
-    else if (b.dataset.gorder) { S.gorder[S.tid] = b.dataset.gorder; S.thr = null; if (S.view === "identity") { e.preventDefault(); render(); } }
-    else if (b.dataset.approve) approve(b.dataset.approve);
-    else if (b.dataset.reject) { S.reject = b.dataset.reject; render(); var n = document.getElementById("rejnote"); if (n) n.focus(); }
-    else if (b.dataset.rejectok) reject(b.dataset.rejectok, ($("#rejnote").value || "").trim());
-    else if (b.dataset.cancel) { S.reject = null; render(); }
-    else if (b.dataset.revert) revert(+b.dataset.revert);
-    else if (b.dataset.retry) { var T = cur(); if (!can("job.retry")) return toast("Only an owner or the operator can retry jobs."); T.jobs[b.dataset.retry] = true; audit("job.retry", "job:" + b.dataset.retry); toast("Job " + b.dataset.retry + " retried and done."); render(); }
-    else if (b.dataset.obstep) obRun(b.dataset.obstep);
-  });
-  document.addEventListener("input", function (e) {
-    if (e.target.id === "oq") { S.filter.q = e.target.value; var pos = e.target.selectionStart; render(); var q = $("#oq"); q.focus(); q.setSelectionRange(pos, pos); }
-    if (e.target.id === "thr") { S.thr = +e.target.value; render(); var t = $("#thr"); if (t) t.focus(); }
-  });
+  /* ------------------------------------------------------------ routes and drawing */
+  var VIEW = { ledger: vLedger, orders: vOrders, cases: vCases, rules: vRules, budget: vBudget, settings: vSettings };
+  var OLD = { truth: "ledger", identity: "orders", signals: "settings/signals", learning: "rules", admin: "settings" };
+  function missing(text, to, label) { return '<h1>' + esc(text) + '</h1><p style="margin-top:16px"><a class="btn" href="' + url(to) + '">' + label + "</a></p>"; }
+  function go(to) { var h = url(to); if (location.hash === h) route(); else location.hash = h; }
+  function route() {
+    var parts = decode(location.hash.slice(1)).split("/").filter(Boolean), tid = "fernhollow";
+    if (D.tenants[parts[0]]) tid = parts.shift();
+    if (parts[0] && Object.prototype.hasOwnProperty.call(OLD, parts[0])) { history.replaceState(null, "", "#" + (tid === "fernhollow" ? "" : tid + "/") + OLD[parts[0]]); return route(); }
+    if (tid !== S.tid) { S.tid = tid; owner(); }
+    var view = Object.prototype.hasOwnProperty.call(VIEW, parts[0]) ? parts[0] : "ledger", key = [tid].concat(parts).join("/");
+    S.view = view; S.id = view === parts[0] ? parts[1] || "" : ""; S.sub = parts[2] || "";
+    if (key !== S.key) { S.thr = null; S.disputing = null; S.rejecting = null; S.discarding = null; S.reason = ""; S.err = ""; }
+    var moved = S.key !== undefined && key !== S.key, page = S.page !== tid + view; S.key = key; S.page = tid + view;
+    render();
+    if (moved && (page || innerWidth <= 760)) { scrollTo(0, 0); if (page) $("#main").focus({ preventScroll: true }); }
+  }
+  function decode(h) { try { return decodeURIComponent(h); } catch (e) { return ""; } }
+  function owner() { var us = people(); if (us.indexOf(S.user) < 0 || role() !== "operator") S.user = us.filter(function (u) { return D.users[u].memberships[S.tid] === "owner"; })[0]; }
+  function render() {
+    var a = document.activeElement, id = S.focus || (a && a.id), sel = a && a.selectionStart != null && /text|search|textarea/.test(a.type) ? [a.selectionStart, a.selectionEnd] : null, rows = $(".rows"), top = rows ? rows.scrollTop : 0, was = S.shown;
+    S.draw = []; cover(); $("#main").innerHTML = VIEW[S.view](); S.shown = S.view + S.tid;
+    S.draw.forEach(function (f) { f(); });
+    if (was === S.shown && $(".rows")) $(".rows").scrollTop = top;
+    var el = id && document.getElementById(id);
+    if (el && el !== document.activeElement) { el.focus({ preventScroll: !S.focus }); if (sel && !S.focus && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); }
+    S.focus = null;
+  }
+  addEventListener("hashchange", route);
+  var wide = innerWidth, wait;
+  addEventListener("resize", function () { if (innerWidth !== wide) { wide = innerWidth; clearTimeout(wait); wait = setTimeout(render, 120); } });
+  document.addEventListener("click", function (e) { var b = e.target.closest("[data-act]"); if (b && !b.disabled) { ACT[b.dataset.act](b.dataset.arg); render(); } });
+  document.addEventListener("submit", function (e) { var f = e.target; e.preventDefault(); if (FORM[f.dataset.form]) { FORM[f.dataset.form](f.dataset.arg); render(); } });
   document.addEventListener("change", function (e) {
-    if (e.target.id === "orule") { S.filter.rule = e.target.value; render(); }
-    if (e.target.id === "och") { S.filter.ch = e.target.value; render(); }
+    if (e.target.id === "tenant") { S.tid = e.target.value; owner(); return go(S.view); }
+    if (e.target.id === "user") { S.user = e.target.value; return render(); }
+    var f = CHG[e.target.dataset.chg]; if (f) { f(e.target); render(); }
   });
+  document.addEventListener("input", function (e) { var f = INP[e.target.dataset.inp]; if (f && f(e.target) !== false) render(); });
   route();
 })();

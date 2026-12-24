@@ -493,6 +493,8 @@ def payload(svc=None):
             "proposals": [dict(_clean(p), status=p["_status"]) for p in svc.s.list("proposals") if p["tenant"] == tid],
             "members": [{"id": u, "name": v["name"], "title": v["title"], "role": v["memberships"].get(tid) or v["memberships"].get("*")}
                         for u, v in USERS.items() if tid in v["memberships"] or "*" in v["memberships"]],
+            "cases": svc.cases("ops", tid),
+            "experiments": [dict(_clean(x), status=svc._test(x)["status"], weeks_left=svc._test(x)["weeks_left"]) for x in svc.s.list("experiments") if x["tenant"] == tid],
             "onboarding": [dict(_clean(o), status=o["_status"]) for o in svc.s.list("onboarding") if o["tenant"] == tid],
         }
     jobs = [{"id": j["id"], "kind": j["kind"], "tenant": j["payload"].get("tenant"), "store": j["payload"].get("store"), "what": j["payload"].get("kind"),

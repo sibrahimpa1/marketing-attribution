@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-from . import learn, resolve, score, service, signals, topdown
+from . import geo, learn, resolve, score, service, signals, topdown
 from .data import CHANNEL_LABEL, CHANNELS, PERMISSIONS, PLATFORMS, START, SURVEY_OPTIONS, USERS
 from .identity import KIND_TIER
 from .pipeline import all_tenants
@@ -43,7 +43,7 @@ def tenant_payload(t, svc_t):
         "tenant": {k: t["tenant"][k] for k in ("id", "name", "plan", "since", "partners", "mix")},
         "orders": [compact_order(o) for o in orders],
         "tests": t["tests"], "link_audit": t["link_audit"],
-        "mmm": topdown.mmm(t), "brand_lift": topdown.brand_lift(t),
+        "mmm": topdown.mmm(t), "value": topdown.order_value(t), "geo": geo.table(t),
         "signals": signals.measure(t, res0),
         "claims": {"rows": [{k: r[k] for k in ("platform", "label", "window", "channel", "claimed", "claimed_revenue", "matched", "modelled", "shared")} for r in rc["rows"]],
                    "total": rc["claims"], "multi": rc["claimed_by_two_or_more"], "unclaimed": rc["unclaimed"],

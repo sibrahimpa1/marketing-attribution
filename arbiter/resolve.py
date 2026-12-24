@@ -50,7 +50,7 @@ def survey_channel(o, usable):
     m = SURVEY_OPTIONS.get(s["a"])
     if m == "?google":
         paid = [e for e in usable if e["k"] == "click" and e["ch"] == "google" and not e["brand"]]
-        return ("google", "said Google search and clicked a non-brand Google ad") if paid else ("organic", "said Google search, with no non-brand ad click: organic search")
+        return ("google", "said Google search and clicked a non-brand Google ad") if paid else ("organic", "said Google search, without an ad click")
     if m == "?text":
         if s.get("ch"):
             return s["ch"], 'free text "' + s["text"] + '", read as ' + s["ch"]
@@ -101,7 +101,7 @@ def hierarchy(o, cfg, mask_survey=False):
     # 1. code
     code = o.get("code")
     if code and code in cfg["leaked_codes"]:
-        steps.append({"rule": "code", "out": "demoted", "why": code + " is on this tenant's leaked-code list: it proves a discount, not a referral"})
+        steps.append({"rule": "code", "out": "demoted", "why": code + " is on the leaked-code list"})
     elif code:
         return done("code", {o["code_ch"]: 1.0}, "unique code " + code + " belongs to " + o["code_owner"], 0.97)
     else:
@@ -124,7 +124,7 @@ def hierarchy(o, cfg, mask_survey=False):
         if p in o["cl"]:
             return done("claim", {CLAIM_CHANNEL[p]: 1.0}, p + " claims this order", 0.5)
     steps.append({"rule": "claim", "out": "ignored" if o["cl"] else "absent",
-                  "why": ("claimed by " + ", ".join(o["cl"]) + "; claims are checked, never used as evidence") if o["cl"] else "no platform claims it"})
+                  "why": ("claimed by " + ", ".join(o["cl"]) + "; a claim is not evidence") if o["cl"] else "no platform claims it"})
 
     # 4. clicks
     clicks = [e for e in usable if e["k"] == "click"]
@@ -164,9 +164,9 @@ def hierarchy(o, cfg, mask_survey=False):
 
     # 6. baseline
     if cfg["baseline_split"]:
-        steps.append({"rule": "baseline", "out": "won", "why": "nothing else qualifies: split the way buyers with no other evidence answered the survey"})
+        steps.append({"rule": "baseline", "out": "won", "why": "nothing else qualifies; split by what buyers without evidence answered"})
         return {"credit": {c: r3(w) for c, w in split(cfg).items() if w > 0}, "rule": "baseline", "conf": 0.35, "steps": steps}
-    steps.append({"rule": "baseline", "out": "won", "why": "nothing else qualifies: organic and direct demand"})
+    steps.append({"rule": "baseline", "out": "won", "why": "nothing else qualifies"})
     return {"credit": {"organic": 1.0}, "rule": "baseline", "conf": 0.6, "steps": steps}
 
 

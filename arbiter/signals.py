@@ -4,12 +4,12 @@ demo only, precision against the planted truth are measured, so the stated tier 
 from .data import SURVEY_OPTIONS
 
 TIERS = [
-    {"id": 1, "name": "Proof", "about": "Deterministic: identifies the person or the partner. Wins outright."},
-    {"id": 2, "name": "Strong", "about": "Machine-recorded touch tied to this buyer. Wins when no proof exists."},
-    {"id": 3, "name": "Directional", "about": "Real signal with known bias. Used with weights or as a tie-breaker."},
-    {"id": 4, "name": "Aggregate check", "about": "Never touches an order. Calibrates and caps channel totals."},
-    {"id": 5, "name": "Claim", "about": "A platform grading its own homework. Reconciled, never used as evidence."},
-    {"id": 6, "name": "Theoretical", "about": "Not in this MVP's scoring. Listed with what it would add and why it's off."},
+    {"id": 1, "name": "Proof", "about": "Identifies the person or the partner."},
+    {"id": 2, "name": "Strong", "about": "A recorded touch tied to this buyer."},
+    {"id": 3, "name": "Directional", "about": "Useful, with a known bias."},
+    {"id": 4, "name": "Aggregate check", "about": "Checks channel totals, never one order."},
+    {"id": 5, "name": "Claim", "about": "What platforms report about themselves."},
+    {"id": 6, "name": "Not used", "about": "Considered and left out."},
 ]
 
 CATALOG = [
@@ -47,7 +47,7 @@ CATALOG = [
     {"id": "geo_holdout", "name": "Geo holdouts and lift tests", "tier": 4, "family": "Experiments", "source": "Matched-market tests, platform lift studies",
      "proves": "How many orders a channel really adds (incrementality).", "fails": "Slow and costly; one channel and period at a time. Caps credit and grades the backtest."},
     {"id": "mmm", "name": "Media mix model", "tier": 4, "family": "Models", "source": "78 weeks of spend and orders",
-     "proves": "A top-down estimate per paid channel.", "fails": "Wide error (about ±6 pts here), blind to channels without spend."},
+     "proves": "A top-down estimate per paid channel.", "fails": "Wide error, and blind to channels without spend."},
     {"id": "brand_lift", "name": "Branded search lift", "tier": 4, "family": "Models", "source": "Google Ads brand campaign + Search Console",
      "proves": "Creators and word of mouth create searches for the brand name.", "fails": "Says that demand exists, not who created it."},
     {"id": "baseline", "name": "Direct and organic baseline", "tier": 4, "family": "Models", "source": "Orders with no evidence; MMM intercept",
@@ -57,7 +57,7 @@ CATALOG = [
      "proves": "Which orders each platform touched, by its own rules.", "fails": "Every platform counts the same order; windows overlap; modelled conversions match no order."},
     # tier 6
     {"id": "clean_room", "name": "Data clean rooms (Amazon Marketing Cloud, Google Ads Data Hub)", "tier": 6, "family": "Theoretical", "source": "—",
-     "proves": "Impression-level overlap without sharing raw data.", "fails": "Needs spend minimums and SQL in each room; not wired in this MVP."},
+     "proves": "Impression-level overlap without sharing raw data.", "fails": "Needs spend minimums and SQL in each room; not connected."},
     {"id": "creator_timing", "name": "Creator post timing to session spikes", "tier": 6, "family": "Theoretical", "source": "—",
      "proves": "Code-less creator influence, by the shape of traffic after a post.", "fails": "Confounded by anything else that day. Brand lift covers part of it today."},
     {"id": "llm_mentions", "name": "Mentions in reviews and support tickets, read by an LLM", "tier": 6, "family": "Theoretical", "source": "—",

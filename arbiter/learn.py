@@ -132,7 +132,7 @@ def learner(t, cfg=None, live=False):
     if len(brand_last) >= 10 and not cfg["brand_is_navigation"]:
         said_google = sum(1 for o, r in brand_last if o["survey"]["a"] == "Google search") / len(brand_last)
         out.append({"id": "brand-nav", "kind": "rule", "drafted_by": "learner",
-                    "title": "Branded search is navigation, not discovery",
+                    "title": "Stop crediting branded search clicks",
                     "change": [{"op": "set", "path": "brand_is_navigation", "value": True}],
                     "evidence": [f"{len(brand_last)} survey respondents' last click was a branded Google search ad.",
                                  f"Only {pct(said_google)}% of them said they found the brand on Google; the rest named a creator, a friend, Meta or Reddit.",
@@ -145,7 +145,7 @@ def learner(t, cfg=None, live=False):
         if earlier:
             said_email = sum(1 for o, r in earlier if answer_channel(o) == "email") / len(earlier)
             out.append({"id": "flow-defer", "kind": "rule", "drafted_by": "learner",
-                        "title": "Abandoned-checkout emails don't take credit from the click that started the visit",
+                        "title": "Let an earlier click outrank abandoned-checkout emails",
                         "change": [{"op": "set", "path": "email_flow_defers", "value": True}],
                         "evidence": [f"{len(earlier)} respondents clicked an abandoned-checkout email last, after another ad or partner click in the week before.",
                                      f"{pct(said_email)}% of them said email brought them."],
@@ -175,7 +175,7 @@ def learner(t, cfg=None, live=False):
                 change.append({"op": "set", "path": "view_weight." + ch, "value": w})
                 ev.append(f"{len(vs)} respondents' only evidence was a {ch} view in the day before; {pct(w)}% of them named {ch}, so a {ch} view counts {w}.")
         out.append({"id": "weights", "kind": "weights", "drafted_by": "learner",
-                    "title": "Split unexplained and view-only orders the way similar buyers answered",
+                    "title": "Split unexplained orders by what similar buyers answered",
                     "change": change,
                     "evidence": [f"{n} respondents had no code and no usable click (at most a view).",
                                  "They said: " + ", ".join(f"{c} {pct(v)}%" for c, v in sorted(split.items(), key=lambda x: -x[1])) + "."] + ev
