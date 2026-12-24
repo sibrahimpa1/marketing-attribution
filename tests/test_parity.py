@@ -101,6 +101,10 @@ def test_browser_planner_tests_and_cases_match_python():
         code = t["tenant"]["partners"][0]["code"]
         text = "order,amount\n" + "\r\n".join(o["id"].lower() + ",1" for o in t["orders"][:300]) + "\n\nNOPE-1\n" + t["orders"][0]["id"]
         add(tid, "statement", cases_mod.statement(t, cfg, code, text), cfg=cfg, partner=code, text=text)
+        for p in t["tenant"]["partners"]:
+            text = "\ufeff" + "\r".join('"' + o["id"] + '";85,83' for o in t["orders"][300:]) + '\n"FHUS-1\nx\t9'
+            for c in (cfg, dict(cfg, leaked_codes=[t["tenant"]["partners"][-1]["code"]], brand_is_navigation=True, email_flow_defers=True)):
+                add(tid, "statement", cases_mod.statement(t, c, p["code"], text), cfg=c, partner=p["code"], text=text)
     rows = [["=1+1", 5, "a,b"], ["+x", -3, 'q"q'], ["@s", 1.5, "-2"]]
     add("lumen", "csv", cases_mod.to_csv(["a", "b", "c"], rows), header=["a", "b", "c"], rows=rows)
     data = {"meta": {"survey_options": SURVEY_OPTIONS, "channels": CHANNELS,

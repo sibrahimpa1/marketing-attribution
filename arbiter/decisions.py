@@ -86,12 +86,13 @@ class Decisions:
         rows, pick = cases.best(t, cfg, o, c["ch"], c["partner"])
         ok, why = cases.can_rule(o, cfg, c["ch"], c["partner"])
         return {"case": dict(clean(c), status=c["_status"]), "version": cfg["version"], "result": r, "standing": cases.standing(o, cfg, c["ch"], c["partner"]),
-                "settled_by_rules": r["credit"].get(c["ch"], 0) >= 1, "order_ruling": {"ok": ok, "why": why}, "precedents": rows, "recommended": pick, "stale": sorted(self.stale(tid))}
+                "settled_by_rules": cases.earner(o, cfg, r) == c["partner"] if c["partner"] else r["credit"].get(c["ch"], 0) >= 1, "order_ruling": {"ok": ok, "why": why}, "precedents": rows, "recommended": pick, "stale": sorted(self.stale(tid))}
 
-    def _open(self, uid, role, tid, order, ch, partner, by, note):
+    def _open(self, uid, role, tid, order, ch, partner, by, note, again=True):
+        """again=False leaves an order alone that this claimant already had a ruling on."""
         o = self.order(tid, order)
         mine = [c for c in self.s.list("cases") if c["tenant"] == tid]
-        if any(c["order"] == order and c["ch"] == ch and c["_status"] == "open" for c in mine):
+        if any(c["order"] == order and c["ch"] == ch and c["partner"] == partner and (c["_status"] == "open" or not again) for c in mine):
             return None
         cid = "C-" + str(max([100] + [int(c["id"][2:]) for c in mine]) + 1)
         self.s.put("cases", f"{tid}:{cid}", {"id": cid, "tenant": tid, "order": order, "store": o["store"], "ch": ch, "partner": partner, "by": by, "note": note, "opened": self.now()[:10]}, "open")
@@ -106,17 +107,17 @@ class Decisions:
         with self.s.tx():
             cid = self._open(uid, role, tid, order, ch, partner, p["owner"] if p else self.roles.users[uid]["name"], str(note).strip()[:500])
         if not cid:
-            raise ValueError("this order already has an open case for that channel")
+            raise ValueError("this order already has an open case for that claimant")
         return {"id": cid}
 
     def statement(self, uid, tid, partner, text, open_cases=False):
-        """Check a partner's list. With open_cases, every contested line that has no open case gets one. Sending it twice changes nothing."""
+        """Check a partner's list. With open_cases, every contested line that never had a case gets one. Sending it twice changes nothing."""
         role = self.roles.require(uid, tid, "case.open" if open_cases else "read", self.audit)
         out = cases.statement(self.data[tid], self.config(tid), partner, text)
         if open_cases:
             p = next(p for p in self.data[tid]["tenant"]["partners"] if p["code"] == partner)
             with self.s.tx():
-                got = [self._open(uid, role, tid, r["order"], p["channel"], partner, p["owner"], "From a partner statement.") for r in out["rows"] if r["status"] == "contested"]
+                got = [self._open(uid, role, tid, r["order"], p["channel"], partner, p["owner"], "From a partner statement.", again=False) for r in out["rows"] if r["status"] == "contested"]
             out["opened"] = [c for c in got if c]
         return out
 
@@ -140,7 +141,7 @@ class Decisions:
             if not ok:
                 self.audit.record(uid, "case.blocked", f"{tid}:{cid}", {"reasons": [why]}, role=role)
                 raise ValueError(why)
-            new = dict(cfg, rulings=dict(cfg["rulings"], **{o["id"]: {"ch": c["ch"], "case": cid}}))
+            new = dict(cfg, rulings=dict(cfg["rulings"], **{o["id"]: {"ch": c["ch"], "case": cid, "partner": c["partner"]}}))
         elif outcome == "precedent":
             want = precedent or {}
             p = next((p for p in cases.candidates(o, cfg, c["ch"], c["partner"]) if p["ev"]["partner"] == want.get("partner") and p["ev"]["days"] == want.get("days")), None)
@@ -172,10 +173,13 @@ class Decisions:
             version = cfg["version"]
             if len(rulings) != len(cfg["rulings"]) or len(precedents) != len(cfg["precedents"]):
                 version = self.new_version(uid, tid, dict(cfg, rulings=rulings, precedents=precedents), cid + " withdrawn", cfg["version"])["version"]
-            kept = {k: v for k, v in clean(c).items() if k not in ("outcome", "reason", "ruled_by", "ruled_at", "precedent", "moved", "version")}
-            self.s.put("cases", f"{tid}:{cid}", kept, "open", expect_version=c["_version"])
+            self.reopen(tid, c)
             self.audit.record(uid, "case.withdraw", f"{tid}:{cid}", {"version": version}, role=role)
         return {"id": cid, "version": version}
+
+    def reopen(self, tid, c):
+        kept = {k: v for k, v in clean(c).items() if k not in ("outcome", "reason", "ruled_by", "ruled_at", "precedent", "moved", "version")}
+        self.s.put("cases", f"{tid}:{c['id']}", kept, "open", expect_version=c["_version"])
 
     # ---------------------------------------------------------------- budget
     def basis(self, tid):

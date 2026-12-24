@@ -30,7 +30,7 @@ DEFAULT_CONFIG = {
     "view_window_days": 1,
     "view_weight": {"meta": 1.0, "reddit": 1.0},
     "baseline_split": {},
-    "rulings": {},          # order id -> {"ch", "case"}
+    "rulings": {},          # order id -> {"ch", "case", "partner"}
     "precedents": [],       # [{"id", "over": {"rule", "ch", "code"}, "ev": {"ch", "partner", "days"}, "credit"}]
 }
 
@@ -61,13 +61,13 @@ def survey_channel(o, usable):
 def resolve(o, cfg, mask_survey=False):
     x = None if mask_survey else cfg["rulings"].get(o["id"])
     if x:
-        return {"credit": {x["ch"]: 1.0}, "rule": "ruling", "conf": 0.9,
+        return {"credit": {x["ch"]: 1.0}, "rule": "ruling", "conf": 0.9, "partner": x.get("partner"),
                 "steps": [{"rule": "ruling", "out": "won", "why": "ruled in " + x["case"]}] + [{"rule": r, "out": "not reached", "why": ""} for r in RULES]}
     r = hierarchy(o, cfg, mask_survey)
     for p in cfg["precedents"]:
         if applies(p, o, r, cfg):
             steps = [dict(s, out="overruled") if s["out"] == "won" else s for s in r["steps"]]
-            return {"credit": {p["credit"]: 1.0}, "rule": "precedent", "conf": 0.7,
+            return {"credit": {p["credit"]: 1.0}, "rule": "precedent", "conf": 0.7, "partner": p["ev"]["partner"],
                     "steps": steps + [{"rule": "precedent", "out": "won", "why": p["id"] + ": " + describe(p)}]}
     return r
 

@@ -38,14 +38,14 @@
     var x = maskSurvey ? null : cfg.rulings[o.id], c = {};
     if (x) {
       c[x.ch] = 1.0;
-      return { credit: c, rule: "ruling", conf: 0.9, steps: [{ rule: "ruling", out: "won", why: "ruled in " + x["case"] }].concat(RULES.map(function (r) { return { rule: r, out: "not reached", why: "" }; })) };
+      return { credit: c, rule: "ruling", conf: 0.9, partner: x.partner || null, steps: [{ rule: "ruling", out: "won", why: "ruled in " + x["case"] }].concat(RULES.map(function (r) { return { rule: r, out: "not reached", why: "" }; })) };
     }
     var r = hierarchy(o, cfg, maskSurvey);
     for (var i = 0; i < cfg.precedents.length; i++) {
       var p = cfg.precedents[i];
       if (applies(p, o, r, cfg)) {
         c[p.credit] = 1.0;
-        return { credit: c, rule: "precedent", conf: 0.7, steps: r.steps.map(function (s) { return s.out === "won" ? { rule: s.rule, out: "overruled", why: s.why } : s; })
+        return { credit: c, rule: "precedent", conf: 0.7, partner: p.ev.partner, steps: r.steps.map(function (s) { return s.out === "won" ? { rule: s.rule, out: "overruled", why: s.why } : s; })
           .concat([{ rule: "precedent", out: "won", why: p.id + ": " + describe(p) }]) };
       }
     }

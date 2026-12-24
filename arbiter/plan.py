@@ -99,7 +99,8 @@ def allocate(draws, w, value, budget, bounds, step=None):
 
 
 def limits(level, move, locks=()):
-    return {c: (level[c], level[c]) if c in locks else (math.floor(level[c] * (1 - move) / 50) * 50.0, math.ceil(level[c] * (1 + move) / 50) * 50.0) for c in PAID}
+    """The range each channel may move in, in steps of $50, rounded towards today so it never passes the limit."""
+    return {c: (level[c], level[c]) if c in locks else (min(level[c], math.ceil(level[c] * (1 - move) / 50 - 1e-9) * 50.0), max(level[c], math.floor(level[c] * (1 + move) / 50 + 1e-9) * 50.0)) for c in PAID}
 
 
 def weekly_profit(d, spend, value):

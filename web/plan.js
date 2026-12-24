@@ -59,7 +59,7 @@
   }
   function limits(level, move, locks) {
     var out = {};
-    PAID.forEach(function (c) { out[c] = (locks || []).indexOf(c) >= 0 ? [level[c], level[c]] : [Math.floor(level[c] * (1 - move) / 50) * 50, Math.ceil(level[c] * (1 + move) / 50) * 50]; });
+    PAID.forEach(function (c) { out[c] = (locks || []).indexOf(c) >= 0 ? [level[c], level[c]] : [Math.min(level[c], Math.ceil(level[c] * (1 - move) / 50 - 1e-9) * 50), Math.max(level[c], Math.floor(level[c] * (1 + move) / 50 + 1e-9) * 50)]; });
     return out;
   }
   function weeklyProfit(d, spend, value) { var s = 0; PAID.forEach(function (c, j) { s += value * ordersAt(d, j, spend[c]) - spend[c]; }); return s; }
@@ -222,6 +222,16 @@
     });
     return out;
   }
+  function commission(usd) { return Math.floor(usd * COMMISSION * 100 + 0.5); }
+  function earner(o, cfg, r) {
+    r = r || E().resolve(o, cfg);
+    var ch = ["affiliate", "creator"].filter(function (c) { return r.credit[c] >= 1; })[0];
+    if (!ch) return null;
+    if (r.rule === "code") return o.code;
+    if (r.partner) return r.partner;
+    var mine = o.ev.filter(function (e) { return e.ch === ch && e.partner && e.k === "click" && !e.brand && !e.flow && e.conf >= cfg.identity_threshold && e.age <= cfg.lookback_days; }).sort(E().byAge);
+    return mine.length ? mine[0].partner : null;
+  }
   function canRule(o, cfg, ch, partner) {
     var s = standing(o, cfg, ch, partner).some(function (x) { return x.ok || (x.kind === "click" && x.conf >= MIN_LINK); });
     return s ? { ok: true, why: "" } : { ok: false, why: "nothing on this order points to that channel except its own claim" };
@@ -273,29 +283,29 @@
     if (!p) throw new Error("unknown partner");
     t.orders.forEach(function (o) { by[o.id] = o; });
     text.split(/\r\n|\r|\n/).forEach(function (line) {
-      var id = line.split(",")[0].replace(/^"|"$/g, "").trim().toUpperCase();
-      if (!id || (!rows.length && !/\d/.test(id))) return;
+      var id = line.split(/[,;\t]/)[0].trim().replace(/^"+|"+$/g, "").trim().toUpperCase();
+      if (!id || (!rows.length && !/[0-9]/.test(id))) return;
       if (rows.length >= 2000) throw new Error("a statement holds at most 2000 lines");
       var o = Object.prototype.hasOwnProperty.call(by, id) ? by[id] : null, st, why;
       if (seen["_" + id]) { st = "duplicate"; why = "listed twice"; }
       else if (!o) { st = "unknown"; why = "no such order in the ledger"; }
       else {
-        var r = E().resolve(o, cfg), a = answer(o), here = standing(o, cfg, p.channel, partner).filter(function (x) { return x.ok; });
-        if (r.credit[p.channel] >= 1 && (o.code === partner || here.length)) { st = "credited"; why = "already yours"; }
+        var r = E().resolve(o, cfg), a = answer(o), got = earner(o, cfg, r), here = standing(o, cfg, p.channel, partner).filter(function (x) { return x.ok && x.kind !== "survey"; });
+        if (got === partner) { st = "credited"; why = "already yours"; }
         else if (!here.length) { st = "unsupported"; why = "no click or code from you on this order"; }
-        else if (r.rule === "survey" && a) { st = "answered"; why = "the buyer named " + a; }
-        else { st = "contested"; why = here[0].text + "; credited to " + top(r.credit); }
+        else if (r.rule === "survey" && a && a !== p.channel) { st = "answered"; why = "the buyer named " + a; }
+        else { st = "contested"; why = here[0].text + "; credited to " + (got || top(r.credit)); }
       }
       seen["_" + id] = 1;
       rows.push({ order: id.slice(0, 40), status: st, why: why, usd: o ? o.usd : 0 });
       counts[st]++;
-      if (st === "credited") owed += o.usd;
+      if (st === "credited") owed += commission(o.usd);
     });
-    return { partner: partner, rows: rows, counts: counts, commission: cents(owed * COMMISSION) };
+    return { partner: partner, rows: rows, counts: counts, commission: owed / 100 };
   }
   function safeCell(v) { var s = String(v); if (typeof v !== "number" && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
   function toCsv(header, rows) { return [header].concat(rows.map(function (r) { return r; })).map(function (r, i) { return r.map(i ? safeCell : String).join(","); }).join("\r\n") + "\r\n"; }
 
   root.ArbiterPlan = { PAID: PAID, recommend: recommend, curve: curve, ordersAt: ordersAt, PRE: PRE, LENGTHS: LENGTHS, design: design, outcome: outcome, readout: readout,
-    top: top, answer: answer, standing: standing, canRule: canRule, best: best, replay: replay, statement: statement, toCsv: toCsv, COMMISSION: COMMISSION };
+    top: top, answer: answer, standing: standing, canRule: canRule, best: best, replay: replay, statement: statement, toCsv: toCsv, commission: commission, earner: earner };
 })(typeof window !== "undefined" ? window : globalThis);

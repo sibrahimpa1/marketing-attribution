@@ -4,6 +4,7 @@ per tenant; nothing crosses tenants except the platform operator's support acces
 approve anything. Integrations are adapters with mocks (platform/adapters.py), so the demo runs offline."""
 import copy
 import datetime as dt
+import math
 import os
 import re
 
@@ -238,8 +239,16 @@ class Service(Decisions):
         role = self.roles.require(uid, tid, "config.revert", self.audit)
         with self.s.tx():
             old = self.config(tid, to_version)
+            mine = {c["id"]: c for c in self.s.list("cases") if c["tenant"] == tid}
+            ruled = {i for i, c in mine.items() if c["_status"] == "ruled"}
+            old["rulings"] = {o: x for o, x in old["rulings"].items() if x["case"] in ruled}        # a ruling withdrawn since stays withdrawn
+            old["precedents"] = [p for p in old["precedents"] if p["id"] in ruled]
+            kept = {x["case"] for x in old["rulings"].values()} | {p["id"] for p in old["precedents"]}
+            reopened = sorted(i for i in ruled - kept if mine[i]["outcome"] != "keep")
+            for i in reopened:                           # its ruling is no longer in force, so the claim is undecided again
+                self.reopen(tid, mine[i])
             new = self.new_version(uid, tid, old, f"revert to v{to_version}", self.s.setting("config:" + tid))
-            self.audit.record(uid, "config.revert", tid, {"to": to_version, "version": new["version"]}, role=role)
+            self.audit.record(uid, "config.revert", tid, {"to": to_version, "version": new["version"], "reopened": reopened}, role=role)
         return {"version": new["version"]}
 
     # ---------------------------------------------------------------- onboarding
@@ -318,14 +327,16 @@ class Service(Decisions):
         return b["provider"] + " with Arbiter's question set"
 
     def _ob_codes(self, tid, sid, b, ob):
-        codes = _list(b, "codes", 500)
-        seen = set()
+        codes, seen, out = _list(b, "codes", 500), set(), []
         for c in codes:
-            if not isinstance(c, dict) or not isinstance(c.get("code"), str) or not isinstance(c.get("owner"), str) or not c.get("code") or not c.get("owner") or c.get("channel") not in ("affiliate", "creator"):
+            if not isinstance(c, dict) or not isinstance(c.get("code"), str) or not isinstance(c.get("owner"), str) or not c["code"].strip() or not c["owner"].strip() or c.get("channel") not in ("affiliate", "creator"):
                 raise ValueError("every code needs an owner and a channel (affiliate or creator)")
-            if c["code"].upper() in seen:
-                raise ValueError("code listed twice: " + c["code"])
-            seen.add(c["code"].upper())
+            code = c["code"].strip().upper()
+            if code in seen:
+                raise ValueError("code listed twice: " + code)
+            seen.add(code)
+            out.append({"code": code, "owner": c["owner"].strip(), "channel": c["channel"]})
+        ob["codes"] = out
         return f"{len(codes)} partner codes mapped"
 
     def _ob_backfill(self, tid, sid, b, ob):
@@ -356,14 +367,20 @@ class Service(Decisions):
             if c["_status"] == "connected" and self.s.get("stores", c["store"])["_status"] == "live":
                 self.jobs.enqueue("sync", {"tenant": c["tenant"], "store": c["store"], "kind": c["kind"], "days": 1}, key=f"sync:{c['store']}:{c['kind']}:{day}")
         for t in self.s.list("tenants"):
-            self.jobs.enqueue("learn", {"tenant": t["id"], "by": "system"}, key=f"learn:{t['id']}:{self.s.setting('config:' + t['id'])}")
+            self.jobs.enqueue("learn", {"tenant": t["id"], "by": "system"}, key=f"learn:{t['id']}:{self.s.setting('config:' + t['id'])}:{day}")
+
+    def missed(self, connector):
+        """Whole days since this feed last synced, so the first sync after an outage fills the gap."""
+        last = connector.get("last_sync")
+        gap = dt.datetime.strptime(self.now(), "%Y-%m-%d %H:%M") - dt.datetime.strptime(last, "%Y-%m-%d %H:%M") if last else dt.timedelta()
+        return min(90, math.ceil(gap.total_seconds() / 86400))
 
     def _handlers(self):
         @self.jobs.handler("sync")
         def sync(p, job):
-            r = self.adapter(p["store"], p["kind"]).call("pull", since=p["days"])
             key = p["store"] + ":" + p["kind"]
             c = self.s.get("connectors", key)
+            r = self.adapter(p["store"], p["kind"]).call("pull", since=max(p["days"], self.missed(c)))
             self.s.put("connectors", key, dict(_clean(c), last_sync=self.now(), rows=r.get("rows")), "connected")
             return r
 

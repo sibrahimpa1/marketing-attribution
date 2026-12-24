@@ -4,6 +4,8 @@ situation. Before a precedent can be used it is replayed over the whole ledger, 
 in that situation and answered the survey say who was right."""
 import csv
 import io
+import math
+import re
 
 from . import score
 from .data import CHANNELS, COMMISSION, SURVEY_OPTIONS
@@ -41,6 +43,27 @@ def standing(o, cfg, ch, partner=None):
             ok = e["conf"] >= cfg["identity_threshold"] and e["age"] <= cfg["lookback_days"]
             out.append({"kind": "click", "ok": ok, "conf": e["conf"], "age": e["age"], "text": "click " + format(score.d1(e["age"]), "g") + " days before" + ("" if ok else ", link too weak to count")})
     return out
+
+
+def commission(usd):
+    """Whole cents a partner earns on one order, so the lines of a statement always add up to its total."""
+    return math.floor(usd * COMMISSION * 100 + 0.5)
+
+
+def earner(o, cfg, r=None):
+    """The one partner an order's commission belongs to, or None. Two partners in the same channel can both
+    have a click; only the one whose evidence decided the order is paid."""
+    r = r or resolve(o, cfg)
+    ch = next((c for c in ("affiliate", "creator") if r["credit"].get(c, 0) >= 1), None)
+    if not ch:
+        return None
+    if r["rule"] == "code":
+        return o["code"]
+    if r.get("partner"):
+        return r["partner"]
+    mine = [e for e in o["ev"] if e["ch"] == ch and e.get("partner") and e["k"] == "click" and not e["brand"] and not e["flow"]
+            and e["conf"] >= cfg["identity_threshold"] and e["age"] <= cfg["lookback_days"]]
+    return min(mine, key=lambda e: (e["age"], e["id"]))["partner"] if mine else None
 
 
 def can_rule(o, cfg, ch, partner=None):
@@ -162,9 +185,9 @@ def statement(t, cfg, partner, text):
     if not p:
         raise ValueError("unknown partner")
     by_id, seen, rows = {o["id"]: o for o in t["orders"]}, set(), []
-    for line in csv.reader(io.StringIO(text)):
-        oid = line[0].strip().upper() if line else ""
-        if not oid or (not rows and not any(c.isdigit() for c in oid)):
+    for line in re.split(r"\r\n|\r|\n", text):
+        oid = first_cell(line)
+        if not oid or (not rows and not re.search("[0-9]", oid)):
             continue                                                           # blank lines and a header
         if len(rows) >= MAX_LINES:
             raise ValueError("a statement holds at most " + str(MAX_LINES) + " lines")
@@ -175,20 +198,26 @@ def statement(t, cfg, partner, text):
             st, why = "unknown", "no such order in the ledger"
         else:
             r, a = resolve(o, cfg), answer(o)
-            here = [x for x in standing(o, cfg, p["channel"], partner) if x["ok"]]
-            if r["credit"].get(p["channel"], 0) >= 1 and (o["code"] == partner or here):
+            got = earner(o, cfg, r)
+            here = [x for x in standing(o, cfg, p["channel"], partner) if x["ok"] and x["kind"] != "survey"]
+            if got == partner:
                 st, why = "credited", "already yours"
             elif not here:
                 st, why = "unsupported", "no click or code from you on this order"
-            elif r["rule"] == "survey" and a:
+            elif r["rule"] == "survey" and a and a != p["channel"]:
                 st, why = "answered", "the buyer named " + a
             else:
-                st, why = "contested", here[0]["text"] + "; credited to " + top(r["credit"])
+                st, why = "contested", here[0]["text"] + "; credited to " + (got or top(r["credit"]))
         seen.add(oid)
         rows.append({"order": oid[:40], "status": st, "why": why, "usd": o["usd"] if o else 0.0})
-    owed = sum(r["usd"] for r in rows if r["status"] == "credited")
+    owed = sum(commission(r["usd"]) for r in rows if r["status"] == "credited")
     return {"partner": partner, "rows": rows, "counts": {s: sum(1 for r in rows if r["status"] == s) for s in ("credited", "contested", "answered", "unsupported", "unknown", "duplicate")},
-            "commission": score.cents(owed * COMMISSION)}
+            "commission": owed / 100}
+
+
+def first_cell(line):
+    """The order number of one line: Excel saves with commas, semicolons or tabs, sometimes behind a byte-order mark."""
+    return re.split("[,;\t]", line)[0].strip().strip("\ufeff").strip('"').strip().upper()
 
 
 def safe_cell(v):

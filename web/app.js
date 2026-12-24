@@ -308,15 +308,20 @@
   }
   function name(c) { return c.by.replace(/ \(.*\)/, "") + (c.partner ? "" : ", " + LBL[c.ch].replace(" Ads", "")); }
   function bestFor(c) { var T = cur(); return T.best[c.id] || (T.best[c.id] = P.best(T.t, T.cfg, T.t.orders[orderOf(c.order)], c.ch, c.partner)); }
+  /* A partner's claim is settled when that partner is the one paid, not just their channel. */
+  function settled(c, o, r) { return c.partner ? P.earner(o, cur().cfg, r) === c.partner : r.credit[c.ch] >= 1; }
+  function partner(code) { return cur().t.tenant.partners.filter(function (p) { return p.code === code; })[0]; }
+  function short(p) { return p.owner.replace(/ \(.*\)/, ""); }
+  function goesTo(o, r) { var e = P.earner(o, cur().cfg, r); return e ? short(partner(e)) + ", " + LBL[P.top(r.credit)] : creditText(r.credit); }
   function caseFile(c) {
-    var T = cur(), i = orderOf(c.order), o = T.t.orders[i], r = T.res[i], st = P.standing(o, T.cfg, c.ch, c.partner), has = r.credit[c.ch] >= 1;
-    var head = '<a class="btn back" href="' + url("cases") + '">' + ic("arrow-left") + 'All cases</a><section class="card hero"><div class="verdict">' + tile(CHI[c.ch]) + '<div class="t"><p class="mute">' + c.id + ", opened " + new Date(c.opened + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }) + "</p><h1>" + esc(name(c)) + " wants " + c.order + '</h1><p class="mute">' + usd(o.usd) + (c.partner ? ", $" + num(o.usd * P.COMMISSION, 2) + " commission" : "") + (c.note ? '. <span class="wrap">"' + esc(c.note) + '"</span>' : "") + "</p></div>" + link("orders/" + c.order, "Open order") + "</div></section>";
+    var T = cur(), i = orderOf(c.order), o = T.t.orders[i], r = T.res[i], st = P.standing(o, T.cfg, c.ch, c.partner), has = settled(c, o, r);
+    var head = '<a class="btn back" href="' + url("cases") + '">' + ic("arrow-left") + 'All cases</a><section class="card hero"><div class="verdict">' + tile(CHI[c.ch]) + '<div class="t"><p class="mute">' + c.id + ", opened " + new Date(c.opened + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }) + "</p><h1>" + esc(name(c)) + " wants " + c.order + '</h1><p class="mute">' + usd(o.usd) + (c.partner ? ", $" + num(P.commission(o.usd) / 100, 2) + " commission" : "") + (c.note ? '. <span class="wrap">"' + esc(c.note) + '"</span>' : "") + "</p></div>" + link("orders/" + c.order, "Open order") + "</div></section>";
     var win = r.steps.filter(function (s) { return s.out === "won"; })[0];
-    var sides = card(chip("scale", "Evidence"), '<div class="versus"><div class="well"><h2>' + tile(CHI[c.ch]) + esc(c.partner || LBL[c.ch]) + "</h2><ul>" + (st.length ? st.map(function (s) { return '<li class="' + (s.ok ? "" : "bad") + '">' + ic(s.ok ? "check" : "x") + "<span>" + esc(cap(s.text)) + "</span></li>"; }).join("") : '<li class="mute">No evidence on this order</li>') + '</ul></div><span class="vs">vs</span><div class="well"><h2>' + tile(CHI[P.top(r.credit)]) + esc(creditText(r.credit)) + "</h2><p>" + esc(say(win.why)) + '</p><p style="margin-top:8px">' + badge("Credited now", "accent") + "</p></div></div>");
+    var sides = card(chip("scale", "Evidence"), '<div class="versus"><div class="well"><h2>' + tile(CHI[c.ch]) + esc(c.partner || LBL[c.ch]) + "</h2><ul>" + (st.length ? st.map(function (s) { return '<li class="' + (s.ok ? "" : "bad") + '">' + ic(s.ok ? "check" : "x") + "<span>" + esc(cap(s.text)) + "</span></li>"; }).join("") : '<li class="mute">No evidence on this order</li>') + '</ul></div><span class="vs">vs</span><div class="well"><h2>' + tile(CHI[P.top(r.credit)]) + esc(goesTo(o, r)) + "</h2><p>" + esc(say(win.why)) + '</p><p style="margin-top:8px">' + badge("Credited now", "accent") + "</p></div></div>");
     return head + sides + (c.status === "open" ? rulingForm(c, o, has) : ruledBox(c)) + card(chip("route", "Path to the order"), path(o, r));
   }
   function ruledBox(c) {
-    var text = { keep: "Today's credit stands", order: "This order moved to " + LBL[c.ch], precedent: "Precedent set" }[c.outcome];
+    var text = { keep: "Today's credit stands", order: "This order moved to " + esc(c.partner ? name(c) : LBL[c.ch]), precedent: "Precedent set" }[c.outcome];
     return card(chip("gavel", "Ruling") + '<span class="gap"></span>' + btn("Withdraw ruling", "withdraw", c.id, "sm", denied("case.rule")), "<h3>" + text + "</h3>" + facts((c.precedent ? [["Rule", esc(names(E.describe(c.precedent)))], ["Orders moved", c.moved]] : []).concat([["Reason", esc(c.reason)], ["Ruled by", esc(who(c.ruled_by))]])));
   }
   function rulingForm(c, o, has) {
@@ -332,7 +337,7 @@
     }).join("");
     var i = orderOf(c.order);
     return card(chip("gavel", "Ruling"), '<form data-form="rule" data-arg="' + c.id + '"><fieldset class="choices"><legend class="vh">Ruling</legend>' +
-      opt("keep", has ? "Close, the rules already credit " + esc(LBL[c.ch]) : "Keep " + esc(creditText(T.res[i].credit)), "") + (has ? "" : opt("order", "Move this order only", ok.ok ? "" : '<span class="bad">' + esc(cap(ok.why)) + "</span>", !ok.ok) + pre) +
+      opt("keep", has ? "Close, the rules already credit " + esc(c.partner ? name(c) : LBL[c.ch]) : "Keep " + esc(goesTo(o, T.res[i])), "") + (has ? "" : opt("order", "Move this order only", ok.ok ? "" : '<span class="bad">' + esc(cap(ok.why)) + "</span>", !ok.ok) + pre) +
       '</fieldset><div class="field"><label class="lab" for="reason">Reason</label><textarea id="reason" data-inp="reason" rows="2" maxlength="500"' + (no ? " disabled" : "") + ">" + esc(S.reason || "") + '</textarea></div><div class="acts"><button class="btn go" id="dorule"' + (no ? ' disabled title="' + esc(no) + '"' : "") + ">" + (pick.charAt(0) === "p" ? "Set precedent" : pick === "order" ? "Move order" : "Keep credit") + "</button>" + (no ? '<span class="mute">' + esc(no) + "</span>" : "") + "</div></form>");
   }
   function statementView() {
@@ -340,7 +345,7 @@
     var L = { contested: ["Contested", "warn"], answered: ["Buyer named someone else", ""], unsupported: ["No evidence", "bad"], credited: ["Already credited", "good"], unknown: ["Not in the ledger", "bad"], duplicate: ["Duplicate", "bad"] }, order = Object.keys(L);
     var out = '<section class="card">' + empty("file-check", "The result shows here.") + "</section>";
     if (st) {
-      var openFor = function (r) { return T.cases.some(function (c) { return c.order === r.order && c.status === "open" && c.partner === st.partner; }); }, fresh = st.rows.filter(function (r) { return r.status === "contested" && !openFor(r); }).length;
+      var openFor = function (r) { return T.cases.some(function (c) { return c.order === r.order && c.partner === st.partner; }); }, fresh = st.rows.filter(function (r) { return r.status === "contested" && !openFor(r); }).length;
       out = '<section class="card flush"><div class="card-head">' + chip("file-check", plural(st.rows.length, "line")) + "<span><b>$" + num(st.commission, 2) + '</b> <span class="mute">commission due</span></span><span class="gap"></span>' + btn(ic("download") + "CSV", "stcsv", "", "sm") + btn(fresh ? "Open " + plural(fresh, "case") : "No new cases", "stopen", "", "go sm", fresh ? denied("case.open") : "Every contested line has a case") + '</div><div class="scroll" tabindex="0" role="region" aria-label="Statement lines"><table><thead><tr><th>Order</th><th>Result</th><th class="r">Value</th></tr></thead><tbody>' +
         st.rows.slice().sort(function (a, b) { return order.indexOf(a.status) - order.indexOf(b.status); }).slice(0, 300).map(function (r) { return "<tr><td><b>" + (r.usd ? '<a href="' + url("orders/" + r.order) + '">' + esc(r.order) + "</a>" : esc(r.order)) + '</b><span class="sub">' + esc(names(r.why)) + "</span></td><td>" + badge(L[r.status][0], L[r.status][1]) + '</td><td class="r">' + (r.usd ? usd(r.usd) : "") + "</td></tr>"; }).join("") + "</tbody></table></div></section>";
     }
@@ -568,12 +573,12 @@
       toast(plural(n, "change") + " approved, one at a time.", u);
     },
     reject: function (a) { S.rejecting = a; S.focus = "rnote"; }, noreject: function () { S.rejecting = null; },
-    restore: function (a) { if (!can("config.revert")) return; var T = cur(), u = snapshot(), h = T.history.filter(function (x) { return x.version === +a; })[0]; newVersion(copy(h.cfg), "Restore v" + a); log("config.revert", S.tid, { version: T.cfg.version }); toast("v" + a + " is live again as v" + T.cfg.version + ".", u); },
+    restore: function (a) { if (!can("config.revert")) return; var T = cur(), u = snapshot(), h = T.history.filter(function (x) { return x.version === +a; })[0]; newVersion(reinstate(T, copy(h.cfg)), "Restore v" + a); log("config.revert", S.tid, { version: T.cfg.version }); toast("v" + a + " is live again as v" + T.cfg.version + ".", u); },
     withdraw: function (a) { withdraw(a); toast(a + " is open again."); },
     stopen: function () {
       if (!can("case.open")) return;
       var T = cur(), st = T.st, p = T.t.tenant.partners.filter(function (x) { return x.code === st.partner; })[0], n = 0;
-      st.rows.forEach(function (r) { if (r.status === "contested" && !T.cases.some(function (c) { return c.order === r.order && c.partner === p.code && c.status === "open"; })) { addCase(r.order, p.channel, p.code, p.owner, "From a partner statement."); n++; } });
+      st.rows.forEach(function (r) { if (r.status === "contested" && !T.cases.some(function (c) { return c.order === r.order && c.partner === p.code; })) { addCase(r.order, p.channel, p.code, p.owner, "From a partner statement."); n++; } });
       S.f.stage = "open"; toast(plural(n, "case") + " opened."); go("cases");
     },
     stcsv: function () { var st = cur().st; save("statement-" + st.partner + ".csv", P.toCsv(["order", "result", "why", "usd"], st.rows.map(function (r) { return [r.order, r.status, r.why, r.usd]; }))); },
@@ -612,27 +617,37 @@
     var c = { id: "C-" + (n + 1), order: order, store: T.t.orders[orderOf(order)].store, ch: ch, partner: partner, by: by, note: note, opened: "2026-12-07", status: "open" };
     T.cases.push(c); log("case.open", S.tid + ":" + c.id); return c;
   }
+  function reopen(c) { c.status = "open"; ["outcome", "reason", "ruled_by", "precedent", "moved", "version"].forEach(function (k) { delete c[k]; }); }
+  /* Old rules come back without rulings withdrawn since, and a case whose ruling they lack is undecided again. */
+  function reinstate(T, cfg) {
+    var ruled = {}, kept = {};
+    T.cases.forEach(function (c) { if (c.status === "ruled") ruled[c.id] = c; });
+    Object.keys(cfg.rulings).forEach(function (o) { var id = cfg.rulings[o]["case"]; if (ruled[id]) kept[id] = 1; else delete cfg.rulings[o]; });
+    cfg.precedents = cfg.precedents.filter(function (p) { if (ruled[p.id]) kept[p.id] = 1; return ruled[p.id]; });
+    Object.keys(ruled).forEach(function (id) { if (!kept[id] && ruled[id].outcome !== "keep") reopen(ruled[id]); });
+    return cfg;
+  }
   function withdraw(id) {
     var T = cur(), c = T.cases.filter(function (x) { return x.id === id; })[0], cfg = copy(T.cfg), n = cfg.precedents.length + Object.keys(cfg.rulings).length;
     if (!can("case.rule") || c.status === "open") return;
     cfg.precedents = cfg.precedents.filter(function (p) { return p.id !== id; });
     Object.keys(cfg.rulings).forEach(function (o) { if (cfg.rulings[o]["case"] === id) delete cfg.rulings[o]; });
     if (cfg.precedents.length + Object.keys(cfg.rulings).length !== n) newVersion(cfg, id + " withdrawn");
-    c.status = "open"; ["outcome", "reason", "ruled_by", "precedent", "moved"].forEach(function (k) { delete c[k]; });
+    reopen(c);
     S.f.stage = "open"; log("case.withdraw", S.tid + ":" + id);
   }
   var FORM = {
     dispute: function (id) {
       var v = $("#dwho").value, T = cur(), p = v.charAt(0) === "p" ? T.t.tenant.partners.filter(function (x) { return x.code === v.slice(2); })[0] : null;
       var c = addCase(id, p ? p.channel : v.slice(2), p ? p.code : null, p ? p.owner : D.users[S.user].name, $("#dnote").value.trim());
-      S.disputing = null; S.f.stage = "open"; go("cases/" + c.id);
+      S.disputing = null; S.f.stage = "open"; toast(c.id + " opened."); go("cases/" + c.id);
     },
     rule: function (id) {
       var T = cur(), c = T.cases.filter(function (x) { return x.id === id; })[0], v = document.querySelector("input[name=ruling]:checked"), why = $("#reason").value.trim();
       if (!can("case.rule") || !v) return;
       if (!why) { S.focus = "reason"; return toast("Give a reason. The claimant will read it."); }
       var kind = v.value.charAt(0) === "p" ? "precedent" : v.value, cfg = copy(T.cfg), u = snapshot();
-      if (kind === "order") { if (!P.canRule(T.t.orders[orderOf(c.order)], T.cfg, c.ch, c.partner).ok) return; cfg.rulings[c.order] = { ch: c.ch, "case": id }; newVersion(cfg, id + ": one order"); }
+      if (kind === "order") { if (!P.canRule(T.t.orders[orderOf(c.order)], T.cfg, c.ch, c.partner).ok) return; cfg.rulings[c.order] = { ch: c.ch, "case": id, partner: c.partner }; newVersion(cfg, id + ": one order"); }
       if (kind === "precedent") {
         var p = bestFor(c).rows[+v.value.slice(1)]; if (!p.replay.ok) return;
         c.precedent = { id: id, over: p.over, ev: p.ev, credit: p.credit }; c.moved = p.replay.moved.length;
@@ -640,7 +655,7 @@
       }
       c.status = "ruled"; c.outcome = kind; c.reason = why; c.ruled_by = S.user; S.reason = ""; S.pick = null; S.f.stage = "ruled";
       log("case." + kind, S.tid + ":" + id, { reason: why });
-      toast(kind === "precedent" ? "Precedent set. " + plural(c.moved, "order") + " moved." : kind === "order" ? c.order + " now goes to " + LBL[c.ch] + "." : id + " closed.", function () { u(); S.f.stage = "open"; go("cases/" + id); });
+      toast(kind === "precedent" ? "Precedent set. " + plural(c.moved, "order") + " moved." : kind === "order" ? c.order + " now goes to " + (c.partner ? name(c) : LBL[c.ch]) + "." : id + " closed.", function () { u(); S.f.stage = "open"; go("cases/" + id); });
       go("cases/" + id);
     },
     statement: function () {
@@ -676,7 +691,7 @@
     var parts = decode(location.hash.slice(1)).split("/").filter(Boolean), tid = "fernhollow";
     if (D.tenants[parts[0]]) tid = parts.shift();
     if (parts[0] && Object.prototype.hasOwnProperty.call(OLD, parts[0])) { history.replaceState(null, "", "#" + (tid === "fernhollow" ? "" : tid + "/") + OLD[parts[0]]); return route(); }
-    if (tid !== S.tid) { S.tid = tid; owner(); }
+    if (tid !== S.tid) { S.tid = tid; owner(); $("#toast").className = "toast"; }
     var view = Object.prototype.hasOwnProperty.call(VIEW, parts[0]) ? parts[0] : "ledger", key = [tid].concat(parts).join("/");
     S.view = view; S.id = view === parts[0] ? parts[1] || "" : ""; S.sub = parts[2] || "";
     if (key !== S.key) { S.thr = null; S.disputing = null; S.rejecting = null; S.discarding = null; S.reason = ""; S.err = ""; }
@@ -722,7 +737,8 @@
   function render() {
     S.draw = []; cover();
     var key = S.view + S.tid + S.id, html = VIEW[S.view]();
-    if (S.shown !== key) $("#main").innerHTML = "";
+    var typing = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.inp;
+    if (S.shown !== key && !typing) $("#main").innerHTML = "";      // typing in a list's search keeps its place
     var rows = $(".rows"), topAt = S.rowsAt && S.rowsAt.k === S.view + S.tid ? S.rowsAt.y : 0;
     morph($("#main"), html); S.shown = key;
     S.draw.forEach(function (f) { f(); });
@@ -738,7 +754,7 @@
   document.addEventListener("click", function (e) { var b = e.target.closest("[data-act]"); if (b && !b.disabled) { if (b.nodeName.toLowerCase() === "a") e.preventDefault(); ACT[b.dataset.act](b.dataset.arg); render(); } });
   document.addEventListener("submit", function (e) { var f = e.target; e.preventDefault(); if (FORM[f.dataset.form]) { FORM[f.dataset.form](f.dataset.arg); render(); } });
   document.addEventListener("change", function (e) {
-    if (e.target.id === "tenant") { S.tid = e.target.value; owner(); return go(S.view); }
+    if (e.target.id === "tenant") { S.tid = e.target.value; owner(); $("#toast").className = "toast"; return go(S.view); }
     if (e.target.id === "user") { S.user = e.target.value; return render(); }
     var f = CHG[e.target.dataset.chg]; if (f) { f(e.target); render(); }
   });
