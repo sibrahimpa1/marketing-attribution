@@ -26,6 +26,10 @@ def d1(x):
     return math.floor(x * 10 + 0.5) / 10
 
 
+def cents(x):
+    return math.floor(x * 100 + 0.5) / 100
+
+
 def totals(results):
     t = {c: 0.0 for c in CHANNELS}
     for r in results:

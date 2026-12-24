@@ -12,12 +12,13 @@ import logging
 import os
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from .cases import to_csv
 from .platform.auth import Forbidden, Tokens, Unauthorized
 from .platform.store import Conflict, Store
 from .service import Service, _clean
@@ -38,6 +39,60 @@ class Approve(BaseModel):
 
 class Revert(BaseModel):
     version: int = Field(..., ge=1)
+
+
+class OpenCase(BaseModel):
+    order: str = Field(..., max_length=40)
+    channel: str = Field(..., max_length=20)
+    partner: Optional[str] = Field(None, max_length=40)
+    note: str = Field("", max_length=500)
+
+
+class Scope(BaseModel):
+    partner: Optional[str] = Field(None, max_length=40)
+    days: int
+
+
+class Ruling(BaseModel):
+    outcome: str = Field(..., max_length=20)
+    reason: str = Field(..., max_length=500)
+    version: int
+    precedent: Optional[Scope] = None
+
+
+class Statement(BaseModel):
+    partner: str = Field(..., max_length=40)
+    text: str = Field(..., max_length=200_000)
+    open_cases: bool = False
+
+
+class Budget(BaseModel):
+    budget: Optional[float] = None
+    move: float = 0.4
+    locks: List[str] = Field(default_factory=list, max_length=3)
+    spend: Optional[Dict[str, float]] = None
+
+
+class NewPlan(BaseModel):
+    spend: Dict[str, float]
+    budget: float
+    basis: str = Field(..., max_length=20)
+    move: float = 0.4
+
+
+class NewTest(BaseModel):
+    channel: str = Field(..., max_length=20)
+    share: float = 0.3
+    weeks: int = 6
+
+
+class Drop(BaseModel):
+    states: List[str] = Field(..., min_length=1, max_length=48)
+
+
+class Close(BaseModel):
+    accept: bool
+    note: str = Field("", max_length=500)
 
 
 class Guarded:
@@ -161,6 +216,73 @@ def make_app(svc: Service, tokens: Optional[Tokens] = None, dev_auth: bool = Fal
     @app.post("/api/t/{tid}/proposals/{pid}/reject")
     def reject(tid: str, pid: str, body: Reject, who: str = Depends(caller)):
         return svc.decide(who, tid, pid, False, body.note)
+
+    @app.get("/api/t/{tid}/cases")
+    def case_list(tid: str, who: str = Depends(caller)):
+        return svc.cases(who, tid)
+
+    @app.post("/api/t/{tid}/cases", status_code=201)
+    def open_case(tid: str, body: OpenCase, who: str = Depends(caller)):
+        return svc.open_case(who, tid, body.order, body.channel, body.partner, body.note)
+
+    @app.get("/api/t/{tid}/cases/{cid}")
+    def case(tid: str, cid: str, who: str = Depends(caller)):
+        return svc.case(who, tid, cid)
+
+    @app.post("/api/t/{tid}/cases/{cid}/rule")
+    def rule(tid: str, cid: str, body: Ruling, who: str = Depends(caller)):
+        return svc.rule(who, tid, cid, body.outcome, body.reason, body.version, body.precedent and {"partner": body.precedent.partner, "days": body.precedent.days})
+
+    @app.post("/api/t/{tid}/cases/{cid}/withdraw")
+    def withdraw(tid: str, cid: str, who: str = Depends(caller)):
+        return svc.withdraw(who, tid, cid)
+
+    @app.post("/api/t/{tid}/statements")
+    def statement(tid: str, body: Statement, who: str = Depends(caller)):
+        return svc.statement(who, tid, body.partner, body.text, body.open_cases)
+
+    @app.post("/api/t/{tid}/budget")
+    def budget(tid: str, body: Budget = Body(default=Budget()), who: str = Depends(caller)):
+        return svc.budget(who, tid, body.budget, body.move, body.locks, body.spend)
+
+    @app.get("/api/t/{tid}/plans")
+    def plans(tid: str, who: str = Depends(caller)):
+        return svc.plans(who, tid)
+
+    @app.post("/api/t/{tid}/plans", status_code=201)
+    def approve_plan(tid: str, body: NewPlan, who: str = Depends(caller)):
+        return svc.approve_plan(who, tid, body.spend, body.budget, body.basis, body.move)
+
+    @app.get("/api/t/{tid}/plans/{pid}.csv")
+    def plan_csv(tid: str, pid: str, who: str = Depends(caller)):
+        p = next((p for p in svc.plans(who, tid) if p["id"] == pid), None)
+        if p is None:
+            raise KeyError(pid)
+        return PlainTextResponse(to_csv(["channel", "weekly_spend_now", "weekly_spend_plan"], [[c, p["was"][c], v] for c, v in p["spend"].items()]), media_type="text/csv")
+
+    @app.get("/api/t/{tid}/tests")
+    def tests(tid: str, who: str = Depends(caller)):
+        return svc.tests(who, tid)
+
+    @app.post("/api/t/{tid}/tests/design")
+    def design(tid: str, body: NewTest, who: str = Depends(caller)):
+        return svc.design_test(who, tid, body.channel, body.share, body.weeks)
+
+    @app.post("/api/t/{tid}/tests", status_code=201)
+    def start_test(tid: str, body: NewTest, who: str = Depends(caller)):
+        return svc.start_test(who, tid, body.channel, body.share, body.weeks)
+
+    @app.get("/api/t/{tid}/tests/{xid}")
+    def read_test(tid: str, xid: str, who: str = Depends(caller)):
+        return svc.read_test(who, tid, xid)
+
+    @app.post("/api/t/{tid}/tests/{xid}/drop")
+    def drop_states(tid: str, xid: str, body: Drop, who: str = Depends(caller)):
+        return svc.drop_states(who, tid, xid, body.states)
+
+    @app.post("/api/t/{tid}/tests/{xid}/close")
+    def close_test(tid: str, xid: str, body: Close, who: str = Depends(caller)):
+        return svc.close_test(who, tid, xid, body.accept, body.note)
 
     @app.get("/api/t/{tid}/config")
     def config(tid: str, who: str = Depends(caller)):

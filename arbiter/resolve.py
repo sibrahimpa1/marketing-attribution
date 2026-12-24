@@ -8,6 +8,10 @@
   5. view      a view-through, at the tenant's view weight; the rest stays with the baseline
   6. baseline  organic and direct
 
+Two things a person decided sit on top: a ruling settles one disputed order, and a precedent settles
+every order in the same situation (cases.py finds and tests them). A precedent never overrules what
+the buyer answered. In a backtest rulings are left out, since a person may have read the answer.
+
 web/engine.js is the same code for the browser; tests/test_parity.py holds them to identical results."""
 import math
 
@@ -26,6 +30,8 @@ DEFAULT_CONFIG = {
     "view_window_days": 1,
     "view_weight": {"meta": 1.0, "reddit": 1.0},
     "baseline_split": {},
+    "rulings": {},          # order id -> {"ch", "case"}
+    "precedents": [],       # [{"id", "over": {"rule", "ch", "code"}, "ev": {"ch", "partner", "days"}, "credit"}]
 }
 
 CLAIM_CHANNEL = {"meta": "meta", "google": "google", "reddit": "reddit", "klaviyo": "email", "impact": "affiliate", "creators": "creator"}
@@ -53,6 +59,35 @@ def survey_channel(o, usable):
 
 
 def resolve(o, cfg, mask_survey=False):
+    x = None if mask_survey else cfg["rulings"].get(o["id"])
+    if x:
+        return {"credit": {x["ch"]: 1.0}, "rule": "ruling", "conf": 0.9,
+                "steps": [{"rule": "ruling", "out": "won", "why": "ruled in " + x["case"]}] + [{"rule": r, "out": "not reached", "why": ""} for r in RULES]}
+    r = hierarchy(o, cfg, mask_survey)
+    for p in cfg["precedents"]:
+        if applies(p, o, r, cfg):
+            steps = [dict(s, out="overruled") if s["out"] == "won" else s for s in r["steps"]]
+            return {"credit": {p["credit"]: 1.0}, "rule": "precedent", "conf": 0.7,
+                    "steps": steps + [{"rule": "precedent", "out": "won", "why": p["id"] + ": " + describe(p)}]}
+    return r
+
+
+def applies(p, o, r, cfg):
+    """Would the hierarchy decide this order the way the precedent describes, and is its evidence there?"""
+    over, ev = p["over"], p["ev"]
+    if r["rule"] != over["rule"] or (over["ch"] and over["ch"] not in r["credit"]) or (over.get("code") and o.get("code") != over["code"]):
+        return False
+    return any(e["k"] == "click" and e["ch"] == ev["ch"] and not e["brand"] and not e["flow"] and (not ev["partner"] or e.get("partner") == ev["partner"])
+               and e["age"] <= ev["days"] and e["age"] <= cfg["lookback_days"] and e["conf"] >= cfg["identity_threshold"] for e in o["ev"])
+
+
+def describe(p):
+    over, ev = p["over"], p["ev"]
+    lost = {"code": "the code " + str(over.get("code")), "click": "the last click (" + str(over["ch"]) + ")", "view": "a view (" + str(over["ch"]) + ")", "baseline": "the baseline"}[over["rule"]]
+    return (ev["partner"] or "any " + ev["ch"]) + " click within " + str(ev["days"]) + (" day" if ev["days"] == 1 else " days") + " beats " + lost
+
+
+def hierarchy(o, cfg, mask_survey=False):
     steps = []
     usable = [e for e in o["ev"] if e["conf"] >= cfg["identity_threshold"] and e["age"] <= cfg["lookback_days"]]
     dropped = len(o["ev"]) - len(usable)

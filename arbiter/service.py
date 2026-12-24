@@ -9,6 +9,7 @@ import re
 
 from . import learn, pipeline, resolve, score
 from .data import PERMISSIONS, TENANTS, USERS
+from .decisions import Decisions
 from .platform.adapters import Mock, pick
 from .platform.audit import Audit
 from .platform.auth import Forbidden
@@ -90,7 +91,7 @@ class TenantRoles:
         return r
 
 
-class Service:
+class Service(Decisions):
     def __init__(self, store=None, clock=None):
         self.t0 = 0.0
         self.clock = clock or (lambda: self.t0)
@@ -100,7 +101,7 @@ class Service:
         self.roles = TenantRoles(USERS, PERMISSIONS)
         self.live = os.environ.get("ARBITER_LIVE") == "1"
         self.data = pipeline.all_tenants()
-        self.adapters = {}
+        self.adapters, self._geo = {}, {}
         with self.s.tx():                                # the API and the worker may start at the same time
             self._seed()
         for st in self.s.list("stores"):
@@ -118,6 +119,8 @@ class Service:
                     self.s.put("stores", st["id"], dict(st, tenant=tn["id"]), "live")
                     for c in CONNECTORS:
                         self.s.put("connectors", st["id"] + ":" + c, {"store": st["id"], "tenant": tn["id"], "kind": c, "last_sync": None}, "connected")
+            if not any(c["tenant"] == tn["id"] for c in self.s.list("cases")):
+                self.seed_decisions(tn["id"])
 
     # ---------------------------------------------------------------- basics
     def now(self):
@@ -177,7 +180,7 @@ class Service:
         from .reconcile import reconcile
         cfg = self.config(tid)
         res = resolve.run(self.orders(tid), cfg)
-        rc = reconcile(self.data[tid], res)
+        rc = reconcile(self.view(tid), res)
         for r in rc["rows"]:
             del r["truth"]                               # the planted cause only exists to score the demo
         return {"config": cfg["version"], "totals": score.totals(res), "reconcile": rc}
@@ -199,7 +202,7 @@ class Service:
         for p in self.s.list("proposals"):
             if p["tenant"] == tid:
                 if p["_status"] == "pending":
-                    p["check"] = learn.evaluate(self.data[tid], self.config(tid), p)
+                    p["check"] = learn.evaluate(self.view(tid), self.config(tid), p)
                 out.append(p)
         return out
 
@@ -219,7 +222,7 @@ class Service:
                 self.s.put("proposals", f"{tid}:{pid}", dict(_clean(p), decided_by=uid, note=note.strip()[:500], at=self.now()), "rejected", expect_version=p["_version"])
                 self.audit.record(uid, "proposal.reject", f"{tid}:{pid}", {"note": note.strip()[:500]}, role=role)
             return {"status": "rejected"}
-        check = learn.evaluate(self.data[tid], cfg, p)
+        check = learn.evaluate(self.view(tid), cfg, p)
         if not check["ok"]:
             self.audit.record(uid, "proposal.blocked", f"{tid}:{pid}", {"reasons": check["reasons"]}, role=role)
             raise ValueError("code blocked this change: " + "; ".join(check["reasons"]))
@@ -369,7 +372,7 @@ class Service:
             tid = p["tenant"]
             have = {x["id"] for x in self.s.list("proposals") if x["tenant"] == tid}
             made = 0
-            for prop in learn.learner(self.data[tid], self.config(tid), live=self.live):
+            for prop in learn.learner(self.view(tid), self.config(tid), live=self.live):
                 if prop["id"] not in have:
                     self.s.put("proposals", f"{tid}:{prop['id']}", dict(prop, tenant=tid, at=self.now()), "pending")
                     made += 1

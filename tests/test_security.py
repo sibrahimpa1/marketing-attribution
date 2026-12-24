@@ -75,12 +75,15 @@ def test_the_app_will_not_start_without_a_way_to_sign_in(svc, monkeypatch):
 
 ROUTES = [("get", "channels"), ("get", "orders/FHUS-1001/trail"), ("get", "proposals"), ("get", "config"), ("get", "configs"), ("get", "jobs"), ("get", "audit"),
           ("post", "learn"), ("post", "proposals/brand-nav/approve"), ("post", "proposals/brand-nav/reject"), ("post", "config/revert"),
-          ("post", "jobs/1/retry"), ("post", "stores/fh-us/onboard/store")]
+          ("get", "cases"), ("get", "cases/C-101"), ("post", "cases"), ("post", "cases/C-101/rule"), ("post", "cases/C-101/withdraw"), ("post", "statements"),
+          ("post", "budget"), ("get", "plans"), ("post", "plans"), ("get", "plans/P-1.csv"), ("get", "tests"), ("post", "tests"), ("post", "tests/design"),
+          ("get", "tests/GEO-5"), ("post", "tests/GEO-5/drop"), ("post", "tests/GEO-5/close"), ("post", "jobs/1/retry"), ("post", "stores/fh-us/onboard/store")]
 
 
 @pytest.mark.parametrize("method,path", ROUTES)
 def test_every_tenant_route_refuses_strangers(api, method, path):
-    body = {"json": {"note": "x", "version": 1}} if method == "post" else {}
+    body = {"json": {"note": "x", "version": 1, "order": "FHUS-1001", "channel": "meta", "outcome": "keep", "reason": "x", "partner": "MAYA20", "text": "x", "move": 0.4,
+                     "spend": {"meta": 1, "google": 1, "reddit": 1}, "budget": 9000, "basis": "x", "states": ["TX"], "accept": True}} if method == "post" else {}
     url = "/api/t/fernhollow/" + path
     assert getattr(api, method)(url, **body).status_code == 401
     assert getattr(api, method)(url, headers=api.by("ines"), **body).status_code == 403       # another tenant's owner

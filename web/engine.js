@@ -35,6 +35,38 @@
   }
 
   function resolve(o, cfg, maskSurvey) {
+    var x = maskSurvey ? null : cfg.rulings[o.id], c = {};
+    if (x) {
+      c[x.ch] = 1.0;
+      return { credit: c, rule: "ruling", conf: 0.9, steps: [{ rule: "ruling", out: "won", why: "ruled in " + x["case"] }].concat(RULES.map(function (r) { return { rule: r, out: "not reached", why: "" }; })) };
+    }
+    var r = hierarchy(o, cfg, maskSurvey);
+    for (var i = 0; i < cfg.precedents.length; i++) {
+      var p = cfg.precedents[i];
+      if (applies(p, o, r, cfg)) {
+        c[p.credit] = 1.0;
+        return { credit: c, rule: "precedent", conf: 0.7, steps: r.steps.map(function (s) { return s.out === "won" ? { rule: s.rule, out: "overruled", why: s.why } : s; })
+          .concat([{ rule: "precedent", out: "won", why: p.id + ": " + describe(p) }]) };
+      }
+    }
+    return r;
+  }
+
+  function applies(p, o, r, cfg) {
+    var over = p.over, ev = p.ev;
+    if (r.rule !== over.rule || (over.ch && !(over.ch in r.credit)) || (over.code && o.code !== over.code)) return false;
+    return o.ev.some(function (e) {
+      return e.k === "click" && e.ch === ev.ch && !e.brand && !e.flow && (!ev.partner || e.partner === ev.partner) && e.age <= ev.days && e.age <= cfg.lookback_days && e.conf >= cfg.identity_threshold;
+    });
+  }
+
+  function describe(p) {
+    var over = p.over, ev = p.ev;
+    var lost = { code: "the code " + over.code, click: "the last click (" + over.ch + ")", view: "a view (" + over.ch + ")", baseline: "the baseline" }[over.rule];
+    return (ev.partner || "any " + ev.ch) + " click within " + ev.days + (ev.days === 1 ? " day" : " days") + " beats " + lost;
+  }
+
+  function hierarchy(o, cfg, maskSurvey) {
     var steps = [];
     var usable = o.ev.filter(function (e) { return e.conf >= cfg.identity_threshold && e.age <= cfg.lookback_days; });
     var dropped = o.ev.length - usable.length;
@@ -186,5 +218,5 @@
     return { before: b, after: a, ok: g.ok, reasons: g.reasons, d_ag: g.d_ag, d_geo: g.d_geo, cfg: after };
   }
 
-  root.ArbiterEngine = { init: init, resolve: resolve, run: run, totals: totals, truth: truth, holdout: holdout, backtest: backtest, guard: guard, apply: apply, evaluate: evaluate, split: split, RULES: RULES, CLAIM_CHANNEL: CLAIM_CHANNEL };
+  root.ArbiterEngine = { init: init, applies: applies, describe: describe, byAge: byAge, channels: function () { return CHANNELS; }, survey: function () { return SURVEY; }, guards: function () { return G; }, resolve: resolve, run: run, totals: totals, truth: truth, holdout: holdout, backtest: backtest, guard: guard, apply: apply, evaluate: evaluate, split: split, RULES: RULES, CLAIM_CHANNEL: CLAIM_CHANNEL };
 })(typeof window !== "undefined" ? window : globalThis);

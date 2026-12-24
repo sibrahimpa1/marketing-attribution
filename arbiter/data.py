@@ -50,6 +50,17 @@ FREE_TEXT = {
     "email": ["your newsletter"],
 }
 
+# What an order and a click are worth. margin: contribution after goods and shipping. repeat: 12-month value
+# of a buyer over the first order. cpa: what the platform's average sale costs at today's spend.
+# saturation: planted and never shown to the planner; the spend that reaches half the ceiling, over today's spend.
+ECONOMICS = {
+    "fernhollow": {"margin": 0.68, "repeat": 1.4, "cpa": {"meta": 33, "google": 31, "reddit": 21}, "saturation": {"meta": 0.6, "google": 2.2, "reddit": 3.0}},
+    "kestrel": {"margin": 0.42, "repeat": 1.25, "cpa": {"meta": 35, "google": 38, "reddit": 30}, "saturation": {"meta": 2.5, "google": 0.7, "reddit": 1.6}},
+    "lumen": {"margin": 0.55, "repeat": 2.4, "cpa": {"meta": 30, "google": 41, "reddit": 26}, "saturation": {"meta": 1.8, "google": 0.8, "reddit": 3.0}},
+}
+SAMPLE = 20            # the order ledger holds 1 in 20 orders; spend, weekly and state totals are complete
+COMMISSION = 0.12      # what a partner earns on an order credited to them
+
 TENANTS = [
     {"id": "fernhollow", "name": "Fernhollow Skincare", "plan": "Scale", "since": "2026-03-02", "seed": 11,
      "stores": [{"id": "fh-us", "name": "Fernhollow US", "domain": "fernhollow.com", "currency": "USD", "orders": 620, "aov": 64},
@@ -97,4 +108,9 @@ PERMISSIONS = {
     "member.manage": ["owner"],
     "job.retry": ["owner", "operator"],
     "learn.run": ["owner", "analyst", "operator"],
+    "case.open": ["owner", "analyst", "viewer"],
+    "case.rule": ["owner", "analyst"],
+    "plan.approve": ["owner"],
+    "test.start": ["owner", "analyst"],
+    "test.accept": ["owner", "analyst"],
 }
