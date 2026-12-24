@@ -2,15 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-zJpqluZy7zd+sqYDPD2t9GPa/9wohpL9WrABcQO4LpQ=' 'sha256-sqYqDLTibDDzyPUUbXFge8fJnNch9XbNX+AN3sI3qno=' 'sha256-iRHrI3FgD1l8CFhD2kLAAfRdPBEIZXIq5S9wYME24x4='; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-zJpqluZy7zd+sqYDPD2t9GPa/9wohpL9WrABcQO4LpQ=' 'sha256-sqYqDLTibDDzyPUUbXFge8fJnNch9XbNX+AN3sI3qno=' 'sha256-gqzFTXfZYc/bBxSHPxl9yFwdyoIfycKim9Wiw7R8Klg='; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Arbiter</title>
 <meta name="description" content="Marketing attribution for online stores: what each platform claims, what the evidence supports, disputed orders, and where to spend next. Demo with made-up brands.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23ffd21f'/%3E%3Cpath d='M7 25 16 7l9 18M11 18h10' fill='none' stroke='%2314161a' stroke-width='3.4'/%3E%3C/svg%3E">
-<style>/* Arbiter: an evidence folder. Signal yellow cover with index tabs, white sheet, black ink.
-   Yellow marks what the evidence picked, red marks what doesn't add up. */
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2374bdea'/%3E%3Cpath d='M7 25 16 7l9 18M11 18h10' fill='none' stroke='%2314161a' stroke-width='3.4'/%3E%3C/svg%3E">
+<style>/* Arbiter: an evidence folder. Sky blue cover with index tabs, white sheet, black ink.
+   Blue marks what the evidence picked, red marks what doesn't add up. */
 :root{
-  --tape:#ffd21f; --tape-2:#f2c200; --mark:#fff1b0; --ink:#14161a; --ink-2:#4a505a; --ink-3:#626975;
+  --tape:#74bdea; --tape-2:#58a9db; --mark:#dcf0fb; --ink:#14161a; --ink-2:#4a505a; --ink-3:#626975;
   --sheet:#fff; --tray:#f0f2f5; --line:#d5d9df; --line-2:#8b93a0; --red:#b3201a; --red-bg:#fdeceb; --ok:#14663a;
   --sans:"Helvetica Neue",Helvetica,Arial,"Liberation Sans",sans-serif; --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace; --r:3px;
 }
@@ -25,6 +25,7 @@ h3{font-size:14px;line-height:20px;font-weight:700}
 a{color:inherit;text-underline-offset:3px}
 button,input,select,textarea{font:inherit;color:inherit}
 :focus-visible{outline:3px solid #1f5fd0;outline-offset:2px}
+#folder :focus-visible{outline-color:var(--ink)}
 main:focus{outline:none}
 .skip{position:absolute;left:-999px}.skip:focus{left:8px;top:8px;background:#fff;padding:8px 12px;z-index:9}
 .id{font-family:var(--mono);font-size:13px}
@@ -42,7 +43,7 @@ main:focus{outline:none}
 #tabs{display:flex;gap:4px;margin-top:12px;overflow-x:auto;scrollbar-width:none;padding:3px 3px 0;margin-left:-3px}
 #tabs::-webkit-scrollbar{display:none}
 #tabs a{flex:none;text-decoration:none;font-weight:700;padding:9px 18px 10px;border-radius:7px 7px 0 0;background:var(--tape-2)}
-#tabs a:hover{background:#e6b800}
+#tabs a:hover{background:#4a9ccf}
 #tabs a[aria-current]{background:var(--sheet)}
 #tabs a span{font-weight:400;margin-left:6px}
 
@@ -56,7 +57,7 @@ main{padding:28px 32px 72px;max-width:1480px}
 .seg{display:inline-flex;border:1px solid var(--ink);border-radius:var(--r);overflow:hidden}
 .seg button,.seg a{border:0;border-right:1px solid var(--ink);background:#fff;padding:6px 13px;cursor:pointer;text-decoration:none;line-height:20px}
 .seg :last-child{border-right:0}.seg [aria-pressed=true],.seg [aria-current]{background:var(--ink);color:#fff}
-.seg :focus-visible{outline-offset:-3px}
+.seg :focus-visible{outline-offset:-3px}.seg [aria-pressed=true]:focus-visible,.seg [aria-current]:focus-visible{outline-color:var(--tape)}
 input[type=text],input[type=search],input[type=number],textarea,.field select{border:1px solid var(--line-2);border-radius:var(--r);background:#fff;padding:6px 9px;width:100%;line-height:20px}
 label.lab,.lab{display:block;font-weight:700;margin-bottom:5px}
 .field{margin-bottom:16px}
@@ -88,12 +89,12 @@ th:last-child,td:last-child{padding-right:0}
 .bars i{position:absolute;left:0;height:11px}
 .b-claim{top:4px;border:1px solid var(--red);background:repeating-linear-gradient(135deg,#f3b9b5 0 2px,#fff 2px 6px)}
 .b-cred{top:19px;background:var(--ink)}
-.bars .b-test{top:16px;height:17px;background:var(--tape);border:1px solid var(--ink);opacity:.92}
-.bars .b-real{top:18px;width:13px;height:13px;margin-left:-6px;border-radius:50%;background:#fff;border:3px solid #1f5fd0}
+.bars .b-test{z-index:1;top:16px;height:17px;border:1px solid var(--ink);border-width:1px 4px;background:linear-gradient(var(--ink),var(--ink)) center/100% 2px no-repeat #fff}
+.bars .b-real{z-index:2;top:18px;width:13px;height:13px;margin-left:-6px;border-radius:50%;background:#fff;border:3px solid #1f5fd0}
 .key{display:flex;flex-wrap:wrap;gap:6px 20px;align-items:center;font-size:13px;color:var(--ink-2)}
 .key span,.key label{display:inline-flex;gap:7px;align-items:center}.key i{position:static;display:inline-block;width:20px;height:11px}
 .key .b-real{width:12px;height:12px;margin:0;border-radius:50%;background:#fff;border:3px solid #1f5fd0}
-.key .b-test{background:var(--tape);border:1px solid var(--ink)}
+.key .b-test{border:1px solid var(--ink);border-width:1px 4px;background:linear-gradient(var(--ink),var(--ink)) center/100% 2px no-repeat #fff}
 
 /* list and file */
 .split{display:grid;grid-template-columns:320px minmax(0,1fr);gap:36px;align-items:start}
@@ -909,7 +910,7 @@ svg{display:block;max-width:100%}
         var x = X(e.age), w = win && e.id === win.id, name = (e.brand ? "Brand search" : e.flow ? "Reminder email" : e.k === "session" ? (e.src === "direct" ? "Direct visit" : "Organic visit") : e.k === "view" ? LBL[e.ch].split(" ")[0] + " view" : e.partner || LBL[e.ch].split(" ")[0] + (e.ch === "email" ? "" : " click"));
         up = x - last < 96 ? !up : true; last = x;
         s += "<g><title>" + esc((SRC[e.src] || e.src) + ", " + LBL[e.ch] + (e.camp ? ", " + e.camp : "") + ", " + before(e.age) + " before") + "</title>" +
-          (e.k === "session" ? '<rect x="' + (x - 4) + '" y="' + (y - 4) + '" width="8" height="8" fill="#14161a"/>' : '<circle cx="' + x + '" cy="' + y + '" r="' + (w ? 9 : 6) + '" fill="' + (w ? "#ffd21f" : e.k === "view" ? "#fff" : "#14161a") + '" stroke="#14161a" stroke-width="2"/>') +
+          (e.k === "session" ? '<rect x="' + (x - 4) + '" y="' + (y - 4) + '" width="8" height="8" fill="#14161a"/>' : '<circle cx="' + x + '" cy="' + y + '" r="' + (w ? 9 : 6) + '" fill="' + (w ? "#74bdea" : e.k === "view" ? "#fff" : "#14161a") + '" stroke="#14161a" stroke-width="2"/>') +
           '<text x="' + Math.min(Math.max(x, x0 + 30), W - 40) + '" y="' + (up ? y - 13 : y + 22) + '" text-anchor="middle" class="' + (w ? "b" : "ink") + '">' + esc(name) + "</text></g>";
       });
       s += "</g>";
@@ -1045,7 +1046,7 @@ svg{display:block;max-width:100%}
     for (var i = 0; i <= 24; i++) xs.push(top * i / 24);
     var c = P.curve(T.t.mmm, r.w, q.channel, xs), max = c[24].high || 1, X = function (v) { return 4 + (W - 12) * v / top; }, Y = function (v) { return H - 18 - (H - 26) * v / max; };
     var line = function (k) { return c.map(function (p) { return X(p.x).toFixed(1) + "," + Y(p[k]).toFixed(1); }); };
-    el.innerHTML = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Orders a week by spend: ' + num(q.was) + " today, " + num(q.orders) + ' with this split"><polygon points="' + line("low").concat(line("high").reverse()).join(" ") + '" fill="#e4e7ec"/><polyline points="' + line("mean").join(" ") + '" fill="none" stroke="#14161a" stroke-width="2"/><line x1="4" x2="' + (W - 8) + '" y1="' + (H - 18) + '" y2="' + (H - 18) + '" stroke="#8b93a0"/><circle cx="' + X(q.now) + '" cy="' + Y(q.was) + '" r="5" fill="#fff" stroke="#14161a" stroke-width="2"/><circle cx="' + X(q.plan) + '" cy="' + Y(q.orders) + '" r="7" fill="#ffd21f" stroke="#14161a" stroke-width="2"/><text x="4" y="' + (H - 3) + '">$0</text><text x="' + (W - 8) + '" y="' + (H - 3) + '" text-anchor="end">' + usd(Math.round(top / 100) * 100) + '</text><text class="b" x="' + Math.max(4, Math.min(X(q.plan) - 6, W - 92)) + '" y="' + Math.min(H - 24, Y(q.orders) + 26) + '">' + num(q.orders) + " orders</text></svg>";
+    el.innerHTML = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Orders a week by spend: ' + num(q.was) + " today, " + num(q.orders) + ' with this split"><polygon points="' + line("low").concat(line("high").reverse()).join(" ") + '" fill="#e4e7ec"/><polyline points="' + line("mean").join(" ") + '" fill="none" stroke="#14161a" stroke-width="2"/><line x1="4" x2="' + (W - 8) + '" y1="' + (H - 18) + '" y2="' + (H - 18) + '" stroke="#8b93a0"/><circle cx="' + X(q.now) + '" cy="' + Y(q.was) + '" r="5" fill="#fff" stroke="#14161a" stroke-width="2"/><circle cx="' + X(q.plan) + '" cy="' + Y(q.orders) + '" r="7" fill="#74bdea" stroke="#14161a" stroke-width="2"/><text x="4" y="' + (H - 3) + '">$0</text><text x="' + (W - 8) + '" y="' + (H - 3) + '" text-anchor="end">' + usd(Math.round(top / 100) * 100) + '</text><text class="b" x="' + Math.max(4, Math.min(X(q.plan) - 6, W - 92)) + '" y="' + Math.min(H - 24, Y(q.orders) + 26) + '">' + num(q.orders) + " orders</text></svg>";
   }
 
   /* ------------------------------------------------------------ geo tests */
@@ -1103,7 +1104,7 @@ svg{display:block;max-width:100%}
     var el = $("#power"), W = Math.min(el.clientWidth, 760); if (!W) return;
     var H = 180, max = Math.max(exp, d.curve[0].detect) * 1.15, X = function (w) { return 44 + (W - 70) * (w - 2) / 6; }, Y = function (v) { return 10 + (H - 40) * (1 - v / max); };
     el.innerHTML = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Smallest effect the test can find, by weeks"><line x1="44" x2="' + (W - 16) + '" y1="' + Y(exp) + '" y2="' + Y(exp) + '" stroke="#14161a" stroke-dasharray="5 4" stroke-width="1.5"/><text class="b" x="50" y="' + (Y(exp) + 16) + '">Expected effect ' + pc(exp, 1) + '</text><line x1="44" x2="' + (W - 16) + '" y1="' + Y(0) + '" y2="' + Y(0) + '" stroke="#8b93a0"/><polyline fill="none" stroke="#14161a" stroke-width="2" points="' + d.curve.map(function (c) { return X(c.weeks) + "," + Y(c.detect); }).join(" ") + '"/>' +
-      d.curve.map(function (c) { var on = c.weeks === weeks; return '<circle cx="' + X(c.weeks) + '" cy="' + Y(c.detect) + '" r="' + (on ? 7 : 4) + '" fill="' + (on ? "#ffd21f" : "#14161a") + '" stroke="#14161a" stroke-width="2"/><text x="' + X(c.weeks) + '" y="' + (H - 10) + '" text-anchor="middle" class="' + (on ? "b" : "") + '">' + c.weeks + (c.weeks === 2 ? " weeks" : "") + "</text>"; }).join("") + '<text x="38" y="' + (Y(d.curve[0].detect) + 4) + '" text-anchor="end">' + pc(d.curve[0].detect) + "</text></svg>";
+      d.curve.map(function (c) { var on = c.weeks === weeks; return '<circle cx="' + X(c.weeks) + '" cy="' + Y(c.detect) + '" r="' + (on ? 7 : 4) + '" fill="' + (on ? "#74bdea" : "#14161a") + '" stroke="#14161a" stroke-width="2"/><text x="' + X(c.weeks) + '" y="' + (H - 10) + '" text-anchor="middle" class="' + (on ? "b" : "") + '">' + c.weeks + (c.weeks === 2 ? " weeks" : "") + "</text>"; }).join("") + '<text x="38" y="' + (Y(d.curve[0].detect) + 4) + '" text-anchor="end">' + pc(d.curve[0].detect) + "</text></svg>";
   }
 
   /* ------------------------------------------------------------ settings */

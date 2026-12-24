@@ -1,7 +1,7 @@
-/* Arbiter: an evidence folder. Signal yellow cover with index tabs, white sheet, black ink.
-   Yellow marks what the evidence picked, red marks what doesn't add up. */
+/* Arbiter: an evidence folder. Sky blue cover with index tabs, white sheet, black ink.
+   Blue marks what the evidence picked, red marks what doesn't add up. */
 :root{
-  --tape:#ffd21f; --tape-2:#f2c200; --mark:#fff1b0; --ink:#14161a; --ink-2:#4a505a; --ink-3:#626975;
+  --tape:#74bdea; --tape-2:#58a9db; --mark:#dcf0fb; --ink:#14161a; --ink-2:#4a505a; --ink-3:#626975;
   --sheet:#fff; --tray:#f0f2f5; --line:#d5d9df; --line-2:#8b93a0; --red:#b3201a; --red-bg:#fdeceb; --ok:#14663a;
   --sans:"Helvetica Neue",Helvetica,Arial,"Liberation Sans",sans-serif; --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace; --r:3px;
 }
@@ -16,6 +16,7 @@ h3{font-size:14px;line-height:20px;font-weight:700}
 a{color:inherit;text-underline-offset:3px}
 button,input,select,textarea{font:inherit;color:inherit}
 :focus-visible{outline:3px solid #1f5fd0;outline-offset:2px}
+#folder :focus-visible{outline-color:var(--ink)}
 main:focus{outline:none}
 .skip{position:absolute;left:-999px}.skip:focus{left:8px;top:8px;background:#fff;padding:8px 12px;z-index:9}
 .id{font-family:var(--mono);font-size:13px}
@@ -33,7 +34,7 @@ main:focus{outline:none}
 #tabs{display:flex;gap:4px;margin-top:12px;overflow-x:auto;scrollbar-width:none;padding:3px 3px 0;margin-left:-3px}
 #tabs::-webkit-scrollbar{display:none}
 #tabs a{flex:none;text-decoration:none;font-weight:700;padding:9px 18px 10px;border-radius:7px 7px 0 0;background:var(--tape-2)}
-#tabs a:hover{background:#e6b800}
+#tabs a:hover{background:#4a9ccf}
 #tabs a[aria-current]{background:var(--sheet)}
 #tabs a span{font-weight:400;margin-left:6px}
 
@@ -47,7 +48,7 @@ main{padding:28px 32px 72px;max-width:1480px}
 .seg{display:inline-flex;border:1px solid var(--ink);border-radius:var(--r);overflow:hidden}
 .seg button,.seg a{border:0;border-right:1px solid var(--ink);background:#fff;padding:6px 13px;cursor:pointer;text-decoration:none;line-height:20px}
 .seg :last-child{border-right:0}.seg [aria-pressed=true],.seg [aria-current]{background:var(--ink);color:#fff}
-.seg :focus-visible{outline-offset:-3px}
+.seg :focus-visible{outline-offset:-3px}.seg [aria-pressed=true]:focus-visible,.seg [aria-current]:focus-visible{outline-color:var(--tape)}
 input[type=text],input[type=search],input[type=number],textarea,.field select{border:1px solid var(--line-2);border-radius:var(--r);background:#fff;padding:6px 9px;width:100%;line-height:20px}
 label.lab,.lab{display:block;font-weight:700;margin-bottom:5px}
 .field{margin-bottom:16px}
@@ -79,12 +80,12 @@ th:last-child,td:last-child{padding-right:0}
 .bars i{position:absolute;left:0;height:11px}
 .b-claim{top:4px;border:1px solid var(--red);background:repeating-linear-gradient(135deg,#f3b9b5 0 2px,#fff 2px 6px)}
 .b-cred{top:19px;background:var(--ink)}
-.bars .b-test{top:16px;height:17px;background:var(--tape);border:1px solid var(--ink);opacity:.92}
-.bars .b-real{top:18px;width:13px;height:13px;margin-left:-6px;border-radius:50%;background:#fff;border:3px solid #1f5fd0}
+.bars .b-test{z-index:1;top:16px;height:17px;border:1px solid var(--ink);border-width:1px 4px;background:linear-gradient(var(--ink),var(--ink)) center/100% 2px no-repeat #fff}
+.bars .b-real{z-index:2;top:18px;width:13px;height:13px;margin-left:-6px;border-radius:50%;background:#fff;border:3px solid #1f5fd0}
 .key{display:flex;flex-wrap:wrap;gap:6px 20px;align-items:center;font-size:13px;color:var(--ink-2)}
 .key span,.key label{display:inline-flex;gap:7px;align-items:center}.key i{position:static;display:inline-block;width:20px;height:11px}
 .key .b-real{width:12px;height:12px;margin:0;border-radius:50%;background:#fff;border:3px solid #1f5fd0}
-.key .b-test{background:var(--tape);border:1px solid var(--ink)}
+.key .b-test{border:1px solid var(--ink);border-width:1px 4px;background:linear-gradient(var(--ink),var(--ink)) center/100% 2px no-repeat #fff}
 
 /* list and file */
 .split{display:grid;grid-template-columns:320px minmax(0,1fr);gap:36px;align-items:start}
